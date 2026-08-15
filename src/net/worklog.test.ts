@@ -135,3 +135,69 @@ test("output is flattened and capped at 120 characters", () => {
   assert.equal(result?.line.length, 120);
   assert.equal(result?.line.endsWith("…"), true);
 });
+
+test("empty structured args on a started tool render only its tool name", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.started",
+    summary: "Command run started",
+    payload: { itemType: "command_execution", detail: "Bash: {}" },
+  }));
+
+  assert.equal(result?.line, "Bash …");
+});
+
+test("truncated structured args never expose partial JSON", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.updated",
+    summary: "File change",
+    payload: {
+      itemType: "file_change",
+      status: "inProgress",
+      detail: 'Write: {"file_path":"test/tictactoe.js","content":"partial',
+    },
+  }));
+
+  assert.equal(result?.line, "Write …");
+  assert.equal(result?.line.includes("{"), false);
+});
+
+test("Write renders file_path beneath cwd as a relative path", () => {
+  const filePath = `${process.cwd()}/test/tictactoe.js`;
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "File change",
+    payload: { itemType: "file_change", detail: `Write: ${JSON.stringify({ file_path: filePath })}` },
+  }));
+
+  assert.equal(result?.line, "Write · test/tictactoe.js");
+});
+
+test("Grep renders its pattern and path", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "Search",
+    payload: { detail: 'Grep: {"pattern":"activityToWorkLogLine","path":"src/net"}' },
+  }));
+
+  assert.equal(result?.line, "Grep · activityToWorkLogLine · src/net");
+});
+
+test("structured args fall back to the first string-valued property", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "Tool call",
+    payload: { detail: 'CustomTool: {"count":2,"target":"human-readable"}' },
+  }));
+
+  assert.equal(result?.line, "CustomTool · human-readable");
+});
+
+test("plain command detail remains unchanged", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "Command run",
+    payload: { itemType: "command_execution", detail: "Bash: ls -la" },
+  }));
+
+  assert.equal(result?.line, "Command run · Bash: ls -la");
+});

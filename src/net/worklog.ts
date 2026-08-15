@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { OrchestrationThreadActivity } from "../../vendor/t3code/contracts/index.js";
 
 export interface WorkLogLine {
@@ -182,6 +183,73 @@ function changedFilesPreview(files: string[]): string | null {
   return files.length > 3 ? `${shown}, +${files.length - 3} more` : shown;
 }
 
+interface StructuredToolDetail {
+  toolName: string;
+  argument: string | null;
+}
+
+function displayPath(value: string): string {
+  if (!path.isAbsolute(value)) return value;
+  const relative = path.relative(process.cwd(), value);
+  if (relative === "") return ".";
+  if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+    return relative;
+  }
+  return value;
+}
+
+function firstString(record: RecordValue, fields: ReadonlyArray<string>): string | null {
+  for (const field of fields) {
+    const value = asString(record[field]);
+    if (value) return value;
+  }
+  return null;
+}
+
+function extractStructuredToolArgument(toolName: string, args: RecordValue): string | null {
+  const tool = toolName.toLowerCase();
+  const pathValue = firstString(args, ["file_path", "path", "filePath", "notebook_path"]);
+  const pattern = asString(args.pattern);
+  if ((tool === "grep" || tool === "glob") && pattern) {
+    return pathValue ? `${pattern} · ${displayPath(pathValue)}` : pattern;
+  }
+  if (pathValue) return displayPath(pathValue);
+
+  const url = asString(args.url);
+  if (url) return url;
+  const description = asString(args.description);
+  if (description) return description;
+  const prompt = asString(args.prompt);
+  if (prompt) return truncate(prompt, 80);
+  const subject = asString(args.subject);
+  if (subject) return subject;
+  const query = asString(args.query);
+  if (query) return query;
+
+  for (const value of Object.values(args)) {
+    const candidate = asString(value);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+function parseStructuredToolDetail(detail: string | null): StructuredToolDetail | null {
+  if (!detail) return null;
+  const match = /^([A-Za-z_][\w-]*): (\{.*)$/su.exec(detail);
+  if (!match?.[1] || !match[2]) return null;
+  const toolName = match[1];
+  try {
+    const parsed: unknown = JSON.parse(match[2]);
+    const args = asRecord(parsed);
+    return {
+      toolName,
+      argument: args && !Array.isArray(parsed) ? extractStructuredToolArgument(toolName, args) : null,
+    };
+  } catch {
+    return { toolName, argument: null };
+  }
+}
+
 function isApprovalActivity(kind: string): boolean {
   return kind === "approval.requested" ||
     kind === "approval.resolved" ||
@@ -207,17 +275,21 @@ export function activityToWorkLogLine(
   const label = normalizeLabel(
     asString(payload?.toolTitle) ?? asString(payload?.title) ?? activity.summary,
   );
+  const rawDetail = asString(payload?.detail);
+  const structuredDetail = parseStructuredToolDetail(rawDetail);
   const command = extractCommand(payload);
   const files = extractChangedFiles(payload);
-  const rawDetail = asString(payload?.detail);
-  const detail = command ?? changedFilesPreview(files) ?? (rawDetail ? stripExitCode(rawDetail) : null);
+  const detail = structuredDetail
+    ? structuredDetail.argument
+    : command ?? changedFilesPreview(files) ?? (rawDetail ? stripExitCode(rawDetail) : null);
   const status = extractLifecycleStatus(payload);
   const failedStatus = status === "failed" || status === "declined" || status === "stopped";
 
-  let line = label || activity.summary;
+  const displayLabel = (structuredDetail?.toolName ?? label) || activity.summary;
+  let line = displayLabel;
   if (failedStatus) {
     line = `${line} ✗${detail ? ` ${detail}` : ""} (${status})`;
-  } else if (detail && normalizeLabel(detail).toLowerCase() !== label.toLowerCase()) {
+  } else if (detail && normalizeLabel(detail).toLowerCase() !== displayLabel.toLowerCase()) {
     line = `${line} · ${detail}`;
   }
   if (activity.kind === "tool.started" || status === "inProgress") line = `${line} …`;
