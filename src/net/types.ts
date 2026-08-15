@@ -39,6 +39,8 @@ export interface ConnectOptions {
   continueThread: boolean;
   /** Required for new threads (prototype: no picker; from flags/config). */
   modelChoice?: ModelChoice;
+  /** Internal diagnostics mode: subscribe/read config only; never resolve or create a project. */
+  readOnly?: boolean;
 }
 
 export interface Session {

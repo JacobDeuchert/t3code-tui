@@ -15,5 +15,5 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts", "vendor/**/*.ts"]
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "vendor/**/*.ts"]
 }

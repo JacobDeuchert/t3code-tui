@@ -22,6 +22,8 @@ export function loadToken(): string {
   }
   throw new Error(
     `no credential found at ${TOKEN_PATH}\n` +
-      `run:  mkdir -p ${CONFIG_DIR} && t3 auth session issue --token-only > ${TOKEN_PATH} && chmod 600 ${TOKEN_PATH}`,
+      `run:  mkdir -p ${CONFIG_DIR} && t3 auth session issue --token-only > ${TOKEN_PATH} && chmod 600 ${TOKEN_PATH}\n` +
+      `note: if your server runs with --base-dir, pass the same --base-dir to \`t3 auth session issue\` — ` +
+      `the CLI defaults to ~/.t3 and tokens are signed per data dir`,
   );
 }
