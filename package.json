@@ -1,0 +1,28 @@
+{
+  "name": "t3code-tui",
+  "version": "0.0.1",
+  "description": "Terminal client for the t3code agent orchestration server",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "t3t": "./dist/src/cli/main.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --import tsx 'src/**/*.test.ts'"
+  },
+  "dependencies": {
+    "@earendil-works/pi-tui": "0.84.2",
+    "effect": "4.0.0-beta.103"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "tsx": "^4",
+    "typescript": "^5.7"
+  }
+}

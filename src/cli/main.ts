@@ -1,0 +1,126 @@
+import { parseArgs } from "node:util";
+import { App } from "../ui/app.js";
+import { loadToken, resolveServerUrl } from "./config.js";
+import { runDemo } from "./demo.js";
+import type { ModelChoice, Session, ThreadState } from "../net/types.js";
+import { connect } from "../net/session.js";
+
+const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
+
+usage:
+  t3t                 start a draft for a new thread in this directory's project
+  t3t -c, --continue  resume the most recent thread for this directory
+  t3t --instance <id> --model <m> [--label <l>]   pick harness+model explicitly
+  t3t --server <url>  server override (default http://localhost:3773, env T3T_SERVER)
+  t3t --demo          UI playground without a server
+
+keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)`;
+
+function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
+  return state;
+}
+
+export async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      continue: { type: "boolean", short: "c", default: false },
+      instance: { type: "string" },
+      model: { type: "string" },
+      label: { type: "string" },
+      server: { type: "string" },
+      demo: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+
+  if (values.help) {
+    console.log(HELP);
+    return;
+  }
+
+  if (values.demo) {
+    runDemo();
+    return;
+  }
+
+  let token: string;
+  try {
+    token = loadToken();
+  } catch (err) {
+    console.error(String(err instanceof Error ? err.message : err));
+    process.exitCode = 1;
+    return;
+  }
+
+  let modelChoice: ModelChoice | undefined;
+  if (values.instance && values.model) {
+    modelChoice = {
+      instanceId: values.instance,
+      model: values.model,
+      label: values.label ?? `${values.instance} / ${values.model}`,
+    };
+  }
+
+  let session: Session | undefined;
+  let activeTurn = false;
+
+  const app = new App({
+    onSubmit: (text) => {
+      app.addUserMessage(text);
+      session?.sendPrompt(text);
+    },
+    onInterrupt: () => session?.interrupt(),
+    onQuit: () => {
+      void (async () => {
+        app.stop();
+        await session?.close();
+        if (activeTurn) {
+          console.log("agent still running — `t3t -c` to reattach");
+        }
+        process.exit(0);
+      })();
+    },
+  });
+
+  app.start();
+  app.setState("connecting");
+  if (modelChoice) app.setModelLabel(modelChoice.label);
+
+  try {
+    session = await connect(
+      {
+        serverUrl: resolveServerUrl(values.server),
+        token,
+        cwd: process.cwd(),
+        continueThread: values.continue,
+        ...(modelChoice ? { modelChoice } : {}),
+      },
+      {
+        onState: (state, detail) => {
+          activeTurn = state === "running";
+          app.setState(stateFromNet(state));
+          if (detail) app.addNote(detail);
+        },
+        onAssistantMessage: (id, content, streaming) =>
+          app.assistantMessage(id, content, streaming),
+        onUserMessage: (_id, content) => app.addUserMessage(content),
+        onActivity: (line) => app.addActivity(line),
+        onTitle: (title) => app.setTitle(title),
+        onNote: (text) => app.addNote(text),
+        onError: (text) => {
+          app.setState("error");
+          app.addErrorNote(text);
+        },
+      },
+    );
+    if (!values.continue && !session.hasThread()) {
+      app.setState("draft");
+    }
+  } catch (err) {
+    app.stop();
+    console.error(String(err instanceof Error ? err.message : err));
+    process.exit(1);
+  }
+}
+
+void main();

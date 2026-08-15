@@ -1,0 +1,165 @@
+import {
+  Editor,
+  Markdown,
+  ProcessTerminal,
+  Text,
+  TuiMainScreen,
+} from "@earendil-works/pi-tui";
+import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
+
+export type SessionState =
+  | "connecting"
+  | "draft"
+  | "ready"
+  | "running"
+  | "blocked"
+  | "error"
+  | "disconnected";
+
+export interface AppHandlers {
+  onSubmit: (text: string) => void;
+  onInterrupt: () => void;
+  onQuit: () => void;
+}
+
+const STATE_LABEL: Record<SessionState, string> = {
+  connecting: dim("connecting…"),
+  draft: dim("new thread (created on first prompt)"),
+  ready: colors.user("ready"),
+  running: colors.accent("running…"),
+  blocked: bold(colors.warn("blocked — waiting for input/approval")),
+  error: bold(colors.error("error")),
+  disconnected: colors.error("disconnected — reconnecting…"),
+};
+
+const CTRL_C = "\x03";
+const ESC = "\x1b";
+const DOUBLE_CTRL_C_MS = 1500;
+
+/**
+ * Plain-TS UI shell: transcript (native scrollback) + status line + prompt.
+ * Driven entirely from outside via method calls; no Effect imports here.
+ */
+export class App {
+  private tui: TuiMainScreen;
+  private statusLine = new Text("");
+  private editor: Editor;
+  private modelLabel = "";
+  private state: SessionState = "connecting";
+  private lastCtrlC = 0;
+  private assistant = new Map<string, { md: Markdown; text: string }>();
+  private handlers: AppHandlers;
+
+  constructor(handlers: AppHandlers) {
+    this.handlers = handlers;
+    this.tui = new TuiMainScreen(new ProcessTerminal());
+    this.editor = new Editor(this.tui, editorTheme);
+    this.editor.onSubmit = (text) => {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) return;
+      this.editor.setText("");
+      this.editor.addToHistory(trimmed);
+      handlers.onSubmit(trimmed);
+    };
+
+    this.tui.addChild(this.statusLine);
+    this.tui.addChild(this.editor);
+    this.tui.setFocus(this.editor);
+    this.tui.addInputListener((data) => this.onGlobalInput(data));
+    this.renderStatus();
+  }
+
+  start(): void {
+    this.tui.start();
+  }
+
+  stop(): void {
+    this.tui.stop();
+  }
+
+  setTitle(title: string): void {
+    this.tui.terminal.setTitle(title);
+  }
+
+  setModelLabel(label: string): void {
+    this.modelLabel = label;
+    this.renderStatus();
+  }
+
+  setState(state: SessionState): void {
+    this.state = state;
+    this.renderStatus();
+  }
+
+  getState(): SessionState {
+    return this.state;
+  }
+
+  addUserMessage(text: string): void {
+    this.addBlock(new Text(colors.user("❯ ") + text, 0, 1));
+  }
+
+  addActivity(line: string): void {
+    this.addBlock(new Text(colors.activity(`⏺ ${line}`)));
+  }
+
+  addNote(text: string): void {
+    this.addBlock(new Text(dim(text), 0, 1));
+  }
+
+  addErrorNote(text: string): void {
+    this.addBlock(new Text(colors.error(text), 0, 1));
+  }
+
+  /** Streaming assistant output: deltas append, non-streaming replaces. */
+  assistantMessage(messageId: string, content: string, streaming: boolean): void {
+    let entry = this.assistant.get(messageId);
+    if (!entry) {
+      entry = { md: new Markdown("", 0, 1, markdownTheme), text: "" };
+      this.assistant.set(messageId, entry);
+      this.addBlock(entry.md);
+    }
+    entry.text = streaming ? entry.text + content : content;
+    entry.md.setText(entry.text);
+    this.tui.requestRender();
+  }
+
+  private addBlock(component: Parameters<TuiMainScreen["addChild"]>[0]): void {
+    // Keep order: transcript blocks precede status line + editor.
+    this.tui.removeChild(this.statusLine);
+    this.tui.removeChild(this.editor);
+    this.tui.addChild(component);
+    this.tui.addChild(this.statusLine);
+    this.tui.addChild(this.editor);
+    this.tui.requestRender();
+  }
+
+  private renderStatus(): void {
+    const model = this.modelLabel ? dim(this.modelLabel) + dim("  ·  ") : "";
+    this.statusLine.setText(`${model}${STATE_LABEL[this.state]}`);
+    this.tui.requestRender();
+  }
+
+  private onGlobalInput(data: string): { consume?: boolean } | undefined {
+    if (data === ESC && this.state === "running") {
+      this.handlers.onInterrupt();
+      return { consume: true };
+    }
+    if (data === CTRL_C) {
+      const now = Date.now();
+      if (this.editor.getText().length > 0) {
+        this.editor.setText("");
+        this.lastCtrlC = now;
+        return { consume: true };
+      }
+      if (now - this.lastCtrlC < DOUBLE_CTRL_C_MS) {
+        this.handlers.onQuit();
+      } else {
+        this.lastCtrlC = now;
+        this.addNote("press Ctrl+C again to quit (agent keeps running server-side)");
+      }
+      return { consume: true };
+    }
+    return undefined;
+  }
+}
