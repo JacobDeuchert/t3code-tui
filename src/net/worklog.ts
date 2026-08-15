@@ -345,6 +345,7 @@ function isApprovalActivity(kind: string): boolean {
 
 export function activityToWorkLogLine(
   activity: OrchestrationThreadActivity,
+  options?: { providerItemId?: string },
 ): WorkLogLine | null {
   const approvalActivity = isApprovalActivity(activity.kind);
   if (activity.kind === "task.started") return null;
@@ -389,7 +390,11 @@ export function activityToWorkLogLine(
   }
   if (activity.kind === "tool.started" || status === "inProgress") line = `${line} …`;
 
+  // providerItemId (event metadata) is the only id present on ALL lifecycle
+  // events of one tool call — tool.started carries no payload.data/toolCallId,
+  // so keying on toolCallId first would split started vs completed lines.
   const key =
+    options?.providerItemId ??
     extractToolCallId(payload) ??
     (approvalActivity ? extractRequestId(payload) : null) ??
     fallbackKey(label, itemType, rawDetail ?? "") ??

@@ -306,3 +306,31 @@ test("file changes without complete data keep their existing one-line fallback",
   assert.equal(result?.line, "Write · test/fallback.ts");
   assert.equal(result?.body, undefined);
 });
+
+test("providerItemId keys the lifecycle when tool.started lacks payload.data", () => {
+  const started = activityToWorkLogLine(
+    activity({
+      kind: "tool.started",
+      summary: "Command run started",
+      payload: { title: "Command run", itemType: "command_execution", detail: "Bash: {}" },
+    }),
+    { providerItemId: "item-9" },
+  );
+  const completed = activityToWorkLogLine(
+    activity({
+      kind: "tool.completed",
+      summary: "Command run",
+      payload: {
+        title: "Command run",
+        itemType: "command_execution",
+        status: "completed",
+        detail: "Bash: ls -la",
+        data: { toolCallId: "call-9" },
+      },
+    }),
+    { providerItemId: "item-9" },
+  );
+  assert.ok(started && completed);
+  assert.equal(started.key, completed.key);
+  assert.equal(started.key, "item-9");
+});

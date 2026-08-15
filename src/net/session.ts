@@ -243,7 +243,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
     } else if (event.type === "thread.activity-appended") {
       if (!emitContextWindow(event.payload.activity)) {
-        const workLogLine = activityToWorkLogLine(event.payload.activity);
+        const providerItemId = event.metadata.providerItemId;
+        const workLogLine = activityToWorkLogLine(
+          event.payload.activity,
+          providerItemId !== undefined ? { providerItemId: String(providerItemId) } : undefined,
+        );
         if (workLogLine) {
           events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone, workLogLine.body);
         }
