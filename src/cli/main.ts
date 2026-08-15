@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { App } from "../ui/app.js";
-import { loadToken, resolveServerUrl } from "./config.js";
+import { loadDefaultModel, loadToken, resolveServerUrl } from "./config.js";
 import { runDemo } from "./demo.js";
 import type { ModelChoice, Session, ThreadState } from "../net/types.js";
 import { connect } from "../net/session.js";
@@ -72,6 +72,14 @@ export async function main(): Promise<void> {
       model: values.model,
       label: values.label ?? `${values.instance} / ${values.model}`,
     };
+  } else {
+    try {
+      modelChoice = loadDefaultModel();
+    } catch (err) {
+      console.error(String(err instanceof Error ? err.message : err));
+      process.exitCode = 1;
+      return;
+    }
   }
 
   let session: Session | undefined;
