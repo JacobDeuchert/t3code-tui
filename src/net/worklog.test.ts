@@ -201,3 +201,108 @@ test("plain command detail remains unchanged", () => {
 
   assert.equal(result?.line, "Command run · Bash: ls -la");
 });
+
+test("Write emits a capped added-lines body and uses the complete input path", () => {
+  const content = ["\tline 1  ", ...Array.from({ length: 13 }, (_, index) => `line ${index + 2}`)].join("\n");
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "File change",
+    payload: {
+      itemType: "file_change",
+      status: "completed",
+      detail: "Write: {}",
+      data: {
+        toolName: "Write",
+        input: { file_path: `${process.cwd()}/test/write.ts`, content },
+        result: {},
+      },
+    },
+  }));
+
+  assert.equal(result?.line, "Write · test/write.ts");
+  assert.deepEqual(result?.body, [
+    "+  line 1",
+    ...Array.from({ length: 11 }, (_, index) => `+line ${index + 2}`),
+    "… +2 more lines",
+  ]);
+});
+
+test("Edit trims identical leading and trailing lines from its body", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "File change",
+    payload: {
+      itemType: "file_change",
+      status: "completed",
+      detail: "Edit: {}",
+      data: {
+        toolName: "Edit",
+        input: {
+          file_path: `${process.cwd()}/src/net/worklog.ts`,
+          old_string: "shared first\nold one\n\told two  \nshared last",
+          new_string: "shared first\nnew one\n\tnew two  \nshared last",
+        },
+      },
+    },
+  }));
+
+  assert.deepEqual(result?.body, ["-old one", "-  old two", "+new one", "+  new two"]);
+});
+
+test("MultiEdit separates edit blocks and caps the overall body", () => {
+  const edits = Array.from({ length: 3 }, (_, editIndex) => ({
+    old_string: Array.from({ length: 10 }, (_, lineIndex) => `old ${editIndex}-${lineIndex}`).join("\n"),
+    new_string: Array.from({ length: 10 }, (_, lineIndex) => `new ${editIndex}-${lineIndex}`).join("\n"),
+  }));
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "File change",
+    payload: {
+      itemType: "file_change",
+      status: "completed",
+      detail: "MultiEdit: {}",
+      data: {
+        toolName: "MultiEdit",
+        input: { file_path: `${process.cwd()}/src/many.ts`, edits },
+      },
+    },
+  }));
+
+  assert.equal(result?.body?.length, 24);
+  assert.equal(result?.body?.includes("···"), true);
+  assert.equal(result?.body?.at(-1), "… +33 more");
+});
+
+test("in-progress file changes do not emit a body", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.updated",
+    summary: "File change",
+    payload: {
+      itemType: "file_change",
+      status: "inProgress",
+      detail: "Write: {}",
+      data: {
+        toolName: "Write",
+        input: { file_path: `${process.cwd()}/test/live.ts`, content: "not final" },
+      },
+    },
+  }));
+
+  assert.equal(result?.line, "Write · test/live.ts …");
+  assert.equal(result?.body, undefined);
+});
+
+test("file changes without complete data keep their existing one-line fallback", () => {
+  const result = activityToWorkLogLine(activity({
+    kind: "tool.completed",
+    summary: "File change",
+    payload: {
+      itemType: "file_change",
+      status: "completed",
+      detail: 'Write: {"file_path":"test/fallback.ts","content":"hello"}',
+    },
+  }));
+
+  assert.equal(result?.line, "Write · test/fallback.ts");
+  assert.equal(result?.body, undefined);
+});

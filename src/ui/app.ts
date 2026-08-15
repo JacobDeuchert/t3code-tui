@@ -34,6 +34,12 @@ const STATE_LABEL: Record<SessionState, string> = {
 
 const DOUBLE_CTRL_C_MS = 1500;
 
+function colorDiffLine(line: string): string {
+  if (line.startsWith("+")) return colors.diffAdd(line);
+  if (line.startsWith("-")) return colors.diffDel(line);
+  return dim(line);
+}
+
 /**
  * Plain-TS UI shell: transcript (native scrollback) + status line + prompt.
  * Driven entirely from outside via method calls; no Effect imports here.
@@ -98,11 +104,22 @@ export class App {
     this.addBlock(new Text(colors.user("❯ ") + text, 0, 1));
   }
 
-  /** Add or update-in-place the activity line identified by `key`. */
-  upsertActivity(key: string, line: string, tone: "tool" | "approval" | "error" = "tool"): void {
+  /**
+   * Add or update-in-place the activity line identified by `key`. `body` lines
+   * render indented below it; leading +/- gets diff coloring.
+   */
+  upsertActivity(
+    key: string,
+    line: string,
+    tone: "tool" | "approval" | "error" = "tool",
+    body?: readonly string[],
+  ): void {
     const color =
       tone === "error" ? colors.error : tone === "approval" ? colors.warn : colors.activity;
-    const rendered = color(`⏺ ${line}`);
+    let rendered = color(`⏺ ${line}`);
+    if (body && body.length > 0) {
+      rendered += "\n" + body.map((raw) => `  ${colorDiffLine(raw)}`).join("\n");
+    }
     const existing = this.activities.get(key);
     if (existing) {
       existing.setText(rendered);

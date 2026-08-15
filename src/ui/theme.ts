@@ -15,6 +15,8 @@ export const colors = {
   error: fg(203),
   warn: fg(179),
   muted: fg(242),
+  diffAdd: fg(114),
+  diffDel: fg(203),
 };
 
 export const selectListTheme: SelectListTheme = {

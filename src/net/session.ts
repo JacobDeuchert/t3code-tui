@@ -222,7 +222,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     } else if (event.type === "thread.activity-appended") {
       const workLogLine = activityToWorkLogLine(event.payload.activity);
       if (workLogLine) {
-        events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone);
+        events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone, workLogLine.body);
       }
     }
     if (threadDetail && threadDetail.title !== previousTitle) events.onTitle(threadDetail.title);

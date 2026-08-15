@@ -5,6 +5,7 @@ export interface WorkLogLine {
   key: string;
   line: string;
   tone: "tool" | "approval" | "error";
+  body?: readonly string[];
 }
 
 type RecordValue = Record<string, unknown>;
@@ -250,6 +251,91 @@ function parseStructuredToolDetail(detail: string | null): StructuredToolDetail 
   }
 }
 
+const BODY_LINE_LENGTH = 200;
+
+function bodyLines(value: string): string[] {
+  const lines = value.replace(/\r\n?/gu, "\n").split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.map((line) => {
+    const normalized = line.replace(/\t/gu, "  ").replace(/\s+$/gu, "");
+    return normalized.length <= BODY_LINE_LENGTH - 1
+      ? normalized
+      : `${normalized.slice(0, BODY_LINE_LENGTH - 2).trimEnd()}…`;
+  });
+}
+
+function prefixedBody(lines: ReadonlyArray<string>, prefix: "+" | "-", limit: number): string[] {
+  const shown = lines.slice(0, limit).map((line) => `${prefix}${line}`);
+  if (lines.length > limit) shown.push(`… +${lines.length - limit} more`);
+  return shown;
+}
+
+function writeBody(content: string): string[] {
+  const lines = bodyLines(content);
+  if (lines.length === 0) return [];
+  const shown = lines.slice(0, 12).map((line) => `+${line}`);
+  if (lines.length > 12) shown.push(`… +${lines.length - 12} more lines`);
+  return shown;
+}
+
+function editBody(oldValue: string, newValue: string): string[] {
+  const oldLines = bodyLines(oldValue);
+  const newLines = bodyLines(newValue);
+  while (oldLines.length > 0 && newLines.length > 0 && oldLines[0] === newLines[0]) {
+    oldLines.shift();
+    newLines.shift();
+  }
+  while (
+    oldLines.length > 0 &&
+    newLines.length > 0 &&
+    oldLines.at(-1) === newLines.at(-1)
+  ) {
+    oldLines.pop();
+    newLines.pop();
+  }
+  return [...prefixedBody(oldLines, "-", 8), ...prefixedBody(newLines, "+", 8)];
+}
+
+function capMultiEditBody(lines: string[]): string[] {
+  if (lines.length <= 24) return lines;
+  return [...lines.slice(0, 23), `… +${lines.length - 23} more`];
+}
+
+function fileChangeBody(input: RecordValue): readonly string[] | undefined {
+  const edits = input.edits;
+  if (Array.isArray(edits)) {
+    const blocks: string[][] = [];
+    for (const value of edits) {
+      const edit = asRecord(value);
+      const oldValue = typeof edit?.old_string === "string" ? edit.old_string : null;
+      const newValue = typeof edit?.new_string === "string" ? edit.new_string : null;
+      if (oldValue === null || newValue === null) continue;
+      const block = editBody(oldValue, newValue);
+      if (block.length > 0) blocks.push(block);
+    }
+    if (blocks.length === 0) return undefined;
+    return capMultiEditBody(blocks.flatMap((block, index) => index === 0 ? block : ["···", ...block]));
+  }
+
+  const oldValue = typeof input.old_string === "string" ? input.old_string : null;
+  const newValue = typeof input.new_string === "string" ? input.new_string : null;
+  if (oldValue !== null && newValue !== null) {
+    const body = editBody(oldValue, newValue);
+    return body.length > 0 ? body : undefined;
+  }
+
+  const content = typeof input.content === "string"
+    ? input.content
+    : typeof input.new_source === "string"
+      ? input.new_source
+      : null;
+  if (content !== null) {
+    const body = writeBody(content);
+    return body.length > 0 ? body : undefined;
+  }
+  return undefined;
+}
+
 function isApprovalActivity(kind: string): boolean {
   return kind === "approval.requested" ||
     kind === "approval.resolved" ||
@@ -275,17 +361,26 @@ export function activityToWorkLogLine(
   const label = normalizeLabel(
     asString(payload?.toolTitle) ?? asString(payload?.title) ?? activity.summary,
   );
+  const data = asRecord(payload?.data);
+  const dataInput = asRecord(data?.input);
+  const itemType = asString(payload?.itemType) ?? "";
+  const inputPath = itemType === "file_change" && dataInput
+    ? firstString(dataInput, ["file_path", "path", "filePath", "notebook_path"])
+    : null;
   const rawDetail = asString(payload?.detail);
   const structuredDetail = parseStructuredToolDetail(rawDetail);
   const command = extractCommand(payload);
   const files = extractChangedFiles(payload);
-  const detail = structuredDetail
-    ? structuredDetail.argument
-    : command ?? changedFilesPreview(files) ?? (rawDetail ? stripExitCode(rawDetail) : null);
+  const detail = inputPath
+    ? displayPath(inputPath)
+    : structuredDetail
+      ? structuredDetail.argument
+      : command ?? changedFilesPreview(files) ?? (rawDetail ? stripExitCode(rawDetail) : null);
   const status = extractLifecycleStatus(payload);
   const failedStatus = status === "failed" || status === "declined" || status === "stopped";
 
-  const displayLabel = (structuredDetail?.toolName ?? label) || activity.summary;
+  const dataToolName = inputPath ? asString(data?.toolName) : null;
+  const displayLabel = (dataToolName ?? structuredDetail?.toolName ?? label) || activity.summary;
   let line = displayLabel;
   if (failedStatus) {
     line = `${line} ✗${detail ? ` ${detail}` : ""} (${status})`;
@@ -294,13 +389,15 @@ export function activityToWorkLogLine(
   }
   if (activity.kind === "tool.started" || status === "inProgress") line = `${line} …`;
 
-  const itemType = asString(payload?.itemType) ?? "";
   const key =
     extractToolCallId(payload) ??
     (approvalActivity ? extractRequestId(payload) : null) ??
     fallbackKey(label, itemType, rawDetail ?? "") ??
     activity.id;
 
+  const body = itemType === "file_change" && dataInput && (status === "completed" || status === "failed")
+    ? fileChangeBody(dataInput)
+    : undefined;
   return {
     key,
     line: truncate(line),
@@ -311,5 +408,6 @@ export function activityToWorkLogLine(
         : activity.tone === "approval"
           ? "approval"
           : "tool",
+    ...(body ? { body } : {}),
   };
 }

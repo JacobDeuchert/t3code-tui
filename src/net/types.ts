@@ -20,7 +20,7 @@ export interface NetEvents {
    * of appending. Server bookkeeping (tone "info": checkpoints, context-window
    * updates) is filtered out before reaching the UI.
    */
-  onActivity: (key: string, line: string, tone: ActivityTone) => void;
+  onActivity: (key: string, line: string, tone: ActivityTone, body?: readonly string[]) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
   /** Non-fatal informational note for the transcript. */
