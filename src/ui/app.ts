@@ -11,7 +11,6 @@ import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
 
 export type SessionState =
   | "connecting"
-  | "draft"
   | "ready"
   | "running"
   | "blocked"
@@ -26,7 +25,6 @@ export interface AppHandlers {
 
 const STATE_LABEL: Record<SessionState, string> = {
   connecting: dim("connecting…"),
-  draft: dim("new thread (created on first prompt)"),
   ready: colors.user("ready"),
   running: colors.accent("running…"),
   blocked: bold(colors.warn("blocked — waiting for input/approval")),

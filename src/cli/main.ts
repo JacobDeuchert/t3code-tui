@@ -118,7 +118,7 @@ export async function main(): Promise<void> {
       },
     );
     if (!values.continue && !session.hasThread()) {
-      app.setState("draft");
+      app.setState("ready");
     }
   } catch (err) {
     app.stop();
