@@ -99,8 +99,10 @@ export class App {
     this.addBlock(new Text(colors.user("❯ ") + text, 0, 1));
   }
 
-  addActivity(line: string): void {
-    this.addBlock(new Text(colors.activity(`⏺ ${line}`)));
+  addActivity(line: string, tone: "tool" | "approval" | "error" = "tool"): void {
+    const color =
+      tone === "error" ? colors.error : tone === "approval" ? colors.warn : colors.activity;
+    this.addBlock(new Text(color(`⏺ ${line}`)));
   }
 
   addNote(text: string): void {

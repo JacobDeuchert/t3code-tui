@@ -5,6 +5,8 @@
 
 export type ThreadState = "ready" | "running" | "blocked" | "error" | "disconnected";
 
+export type ActivityTone = "tool" | "approval" | "error";
+
 export interface NetEvents {
   /** Session/turn state derived from shell + thread subscriptions. */
   onState: (state: ThreadState, detail?: string) => void;
@@ -12,8 +14,12 @@ export interface NetEvents {
   onAssistantMessage: (messageId: string, content: string, streaming: boolean) => void;
   /** A user message (echoed from the event stream, e.g. history or another client). */
   onUserMessage: (messageId: string, content: string) => void;
-  /** Compact one-liner for a tool call / edit / shell activity. */
-  onActivity: (line: string) => void;
+  /**
+   * Compact one-liner for a tool call / edit / shell activity. Upstream also
+   * emits tone "info" bookkeeping (checkpoints, context-window updates) — the
+   * net layer drops those; only the tones below reach the UI.
+   */
+  onActivity: (line: string, tone: ActivityTone) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
   /** Non-fatal informational note for the transcript. */

@@ -219,7 +219,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         }
       }
     } else if (event.type === "thread.activity-appended") {
-      events.onActivity(event.payload.activity.summary);
+      const activity = event.payload.activity;
+      // tone "info" is server bookkeeping (checkpoint.captured, context-window.updated, …)
+      if (activity.tone !== "info") {
+        events.onActivity(activity.summary, activity.tone);
+      }
     }
     if (threadDetail && threadDetail.title !== previousTitle) events.onTitle(threadDetail.title);
   };
