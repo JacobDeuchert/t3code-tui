@@ -73,7 +73,11 @@ export async function main(): Promise<void> {
     onQuit: () => {
       void (async () => {
         app.stop();
-        await session?.close();
+        // Quit must never hang on a wedged socket teardown.
+        await Promise.race([
+          session?.close(),
+          new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]);
         if (activeTurn) {
           console.log("agent still running — `t3t -c` to reattach");
         }

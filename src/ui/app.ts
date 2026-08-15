@@ -1,6 +1,8 @@
 import {
   Editor,
+  isKeyRelease,
   Markdown,
+  matchesKey,
   ProcessTerminal,
   Text,
   TuiMainScreen,
@@ -32,8 +34,6 @@ const STATE_LABEL: Record<SessionState, string> = {
   disconnected: colors.error("disconnected — reconnecting…"),
 };
 
-const CTRL_C = "\x03";
-const ESC = "\x1b";
 const DOUBLE_CTRL_C_MS = 1500;
 
 /**
@@ -143,11 +143,18 @@ export class App {
   }
 
   private onGlobalInput(data: string): { consume?: boolean } | undefined {
-    if (data === ESC && this.state === "running") {
+    // Kitty protocol delivers release/repeat events too; only act on presses.
+    if (isKeyRelease(data)) return undefined;
+    if (matchesKey(data, "escape") && this.state === "running") {
       this.handlers.onInterrupt();
       return { consume: true };
     }
-    if (data === CTRL_C) {
+    // Ctrl+D on an empty prompt = EOF-style quit, like shells.
+    if (matchesKey(data, "ctrl+d") && this.editor.getText().length === 0) {
+      this.handlers.onQuit();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+c")) {
       const now = Date.now();
       if (this.editor.getText().length > 0) {
         this.editor.setText("");
