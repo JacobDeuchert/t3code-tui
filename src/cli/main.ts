@@ -121,9 +121,9 @@ export async function main(): Promise<void> {
         ...(modelChoice ? { modelChoice } : {}),
       },
       {
-        onState: (state, detail) => {
+        onState: (state, detail, runningSince) => {
           activeTurn = state === "running";
-          app.setState(stateFromNet(state));
+          app.setState(stateFromNet(state), runningSince);
           if (detail) app.addNote(detail);
         },
         onAssistantMessage: (id, content, streaming) =>

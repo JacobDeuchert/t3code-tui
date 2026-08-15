@@ -163,7 +163,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     const shell = shellSnapshot.threads.find((item) => item.id === threadId);
     if (!shell) return;
     const derived = deriveThreadState(shell);
-    events.onState(derived.state, derived.detail);
+    events.onState(derived.state, derived.detail, derived.runningSince);
   };
 
   const handleShellItem = (item: OrchestrationShellStreamItem) => {

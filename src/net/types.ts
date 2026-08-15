@@ -8,8 +8,11 @@ export type ThreadState = "ready" | "running" | "blocked" | "error" | "disconnec
 export type ActivityTone = "tool" | "approval" | "error";
 
 export interface NetEvents {
-  /** Session/turn state derived from shell + thread subscriptions. */
-  onState: (state: ThreadState, detail?: string) => void;
+  /**
+   * Session/turn state derived from shell + thread subscriptions.
+   * `runningSince` (ISO) is the running turn's server-side start time.
+   */
+  onState: (state: ThreadState, detail?: string, runningSince?: string) => void;
   /** Assistant output. Streaming=true content is a delta to append; false replaces. */
   onAssistantMessage: (messageId: string, content: string, streaming: boolean) => void;
   /** A user message (echoed from the event stream, e.g. history or another client). */

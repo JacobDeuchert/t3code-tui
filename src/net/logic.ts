@@ -66,7 +66,7 @@ function modelLabel(config: TuiServerConfig, instanceId: string, slug: string): 
 
 export function deriveThreadState(
   thread: OrchestrationThreadShell,
-): { readonly state: ThreadState; readonly detail?: string } {
+): { readonly state: ThreadState; readonly detail?: string; readonly runningSince?: string } {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return { state: "blocked" };
   if (thread.session?.status === "error") {
     return thread.session.lastError
@@ -74,7 +74,8 @@ export function deriveThreadState(
       : { state: "error" };
   }
   if (thread.session?.status === "running" || thread.latestTurn?.state === "running") {
-    return { state: "running" };
+    const runningSince = thread.latestTurn?.startedAt ?? thread.latestTurn?.requestedAt;
+    return runningSince ? { state: "running", runningSince } : { state: "running" };
   }
   if (thread.latestTurn?.state === "error") return { state: "error" };
   return { state: "ready" };

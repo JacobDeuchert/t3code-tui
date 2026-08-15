@@ -34,6 +34,16 @@ const STATE_LABEL: Record<SessionState, string> = {
 
 const DOUBLE_CTRL_C_MS = 1500;
 
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h${String(m).padStart(2, "0")}m`;
+  if (m > 0) return `${m}m${String(s).padStart(2, "0")}s`;
+  return `${s}s`;
+}
+
 function colorDiffLine(line: string): string {
   if (line.startsWith("+")) return colors.diffAdd(line);
   if (line.startsWith("-")) return colors.diffDel(line);
@@ -53,6 +63,8 @@ export class App {
   private lastCtrlC = 0;
   private assistant = new Map<string, { md: Markdown; text: string }>();
   private activities = new Map<string, Text>();
+  private runningSince: number | undefined;
+  private runningTimer: NodeJS.Timeout | undefined;
   private handlers: AppHandlers;
 
   constructor(handlers: AppHandlers) {
@@ -79,6 +91,10 @@ export class App {
   }
 
   stop(): void {
+    if (this.runningTimer) {
+      clearInterval(this.runningTimer);
+      this.runningTimer = undefined;
+    }
     this.tui.stop();
   }
 
@@ -91,8 +107,20 @@ export class App {
     this.renderStatus();
   }
 
-  setState(state: SessionState): void {
+  setState(state: SessionState, runningSince?: string): void {
     this.state = state;
+    if (state === "running") {
+      const parsed = runningSince ? Date.parse(runningSince) : NaN;
+      // Keep an earlier local start if the server hasn't stamped the turn yet.
+      this.runningSince = Number.isFinite(parsed) ? parsed : (this.runningSince ?? Date.now());
+      this.runningTimer ??= setInterval(() => this.renderStatus(), 1000);
+    } else {
+      this.runningSince = undefined;
+      if (this.runningTimer) {
+        clearInterval(this.runningTimer);
+        this.runningTimer = undefined;
+      }
+    }
     this.renderStatus();
   }
 
@@ -164,7 +192,11 @@ export class App {
 
   private renderStatus(): void {
     const model = this.modelLabel ? dim(this.modelLabel) + dim("  ·  ") : "";
-    this.statusLine.setText(`${model}${STATE_LABEL[this.state]}`);
+    const timer =
+      this.state === "running" && this.runningSince !== undefined
+        ? " " + dim(formatElapsed(Date.now() - this.runningSince))
+        : "";
+    this.statusLine.setText(`${model}${STATE_LABEL[this.state]}${timer}`);
     this.tui.requestRender();
   }
 
