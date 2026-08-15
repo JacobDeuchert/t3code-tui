@@ -21,7 +21,14 @@ function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
 }
 
 export async function main(): Promise<void> {
-  const { values } = parseArgs({
+  // `pnpm run dev -- -c` forwards the `--` separator itself; drop it so the
+  // flags after it still parse as flags.
+  const args = process.argv.slice(2).filter((token, index, all) => {
+    return !(token === "--" && all.indexOf("--") === index);
+  });
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
     options: {
       continue: { type: "boolean", short: "c", default: false },
       instance: { type: "string" },
@@ -35,6 +42,12 @@ export async function main(): Promise<void> {
 
   if (values.help) {
     console.log(HELP);
+    return;
+  }
+
+  if (positionals.length > 0) {
+    console.error(`unknown argument: ${positionals[0]}\n\n${HELP}`);
+    process.exitCode = 1;
     return;
   }
 
@@ -108,7 +121,7 @@ export async function main(): Promise<void> {
         onAssistantMessage: (id, content, streaming) =>
           app.assistantMessage(id, content, streaming),
         onUserMessage: (_id, content) => app.addUserMessage(content),
-        onActivity: (key, line, tone) => app.upsertActivity(key, line, tone),
+        onActivity: (key, line, tone, body) => app.upsertActivity(key, line, tone, body),
         onTitle: (title) => app.setTitle(title),
         onNote: (text) => app.addNote(text),
         onError: (text) => {
