@@ -26,6 +26,8 @@ export interface NetEvents {
   onActivity: (key: string, line: string, tone: ActivityTone, body?: readonly string[]) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
+  /** Latest provider context-window usage (from context-window.updated activities). */
+  onContextWindow: (usedTokens: number, maxTokens?: number) => void;
   /** Non-fatal informational note for the transcript. */
   onNote: (text: string) => void;
   /** Fatal or user-actionable error. */

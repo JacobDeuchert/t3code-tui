@@ -10,6 +10,7 @@ const events: NetEvents = {
   onUserMessage: () => undefined,
   onActivity: () => undefined,
   onTitle: () => undefined,
+  onContextWindow: () => undefined,
   onNote: (note) => console.log("note:", note),
   onError: (error) => console.log("error:", error),
 };

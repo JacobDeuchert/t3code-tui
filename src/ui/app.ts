@@ -34,6 +34,13 @@ const STATE_LABEL: Record<SessionState, string> = {
 
 const DOUBLE_CTRL_C_MS = 1500;
 
+function formatTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 10_000) return `${Math.round(count / 1000)}k`;
+  if (count >= 1_000) return `${(count / 1000).toFixed(1)}k`;
+  return String(count);
+}
+
 function formatElapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -65,6 +72,7 @@ export class App {
   private activities = new Map<string, Text>();
   private runningSince: number | undefined;
   private runningTimer: NodeJS.Timeout | undefined;
+  private contextWindow: { used: number; max?: number } | undefined;
   private handlers: AppHandlers;
 
   constructor(handlers: AppHandlers) {
@@ -104,6 +112,11 @@ export class App {
 
   setModelLabel(label: string): void {
     this.modelLabel = label;
+    this.renderStatus();
+  }
+
+  setContextWindow(usedTokens: number, maxTokens?: number): void {
+    this.contextWindow = maxTokens === undefined ? { used: usedTokens } : { used: usedTokens, max: maxTokens };
     this.renderStatus();
   }
 
@@ -196,7 +209,17 @@ export class App {
       this.state === "running" && this.runningSince !== undefined
         ? " " + dim(formatElapsed(Date.now() - this.runningSince))
         : "";
-    this.statusLine.setText(`${model}${STATE_LABEL[this.state]}${timer}`);
+    let context = "";
+    if (this.contextWindow) {
+      const { used, max } = this.contextWindow;
+      const pct = max ? Math.round((used / max) * 100) : undefined;
+      const text = max
+        ? `${formatTokens(used)}/${formatTokens(max)} ${pct}%`
+        : `${formatTokens(used)} tokens`;
+      const color = pct !== undefined && pct >= 80 ? colors.warn : dim;
+      context = dim("  ·  ") + color(text);
+    }
+    this.statusLine.setText(`${model}${STATE_LABEL[this.state]}${timer}${context}`);
     this.tui.requestRender();
   }
 

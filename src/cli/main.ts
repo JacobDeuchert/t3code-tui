@@ -131,6 +131,7 @@ export async function main(): Promise<void> {
         onUserMessage: (_id, content) => app.addUserMessage(content),
         onActivity: (key, line, tone, body) => app.upsertActivity(key, line, tone, body),
         onTitle: (title) => app.setTitle(title),
+        onContextWindow: (used, max) => app.setContextWindow(used, max),
         onNote: (text) => app.addNote(text),
         onError: (text) => {
           app.setState("error");

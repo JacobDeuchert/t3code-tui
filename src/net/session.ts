@@ -181,6 +181,23 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     emitShellState();
   };
 
+  const emitContextWindow = (activity: { kind: string; payload: unknown }) => {
+    if (activity.kind !== "context-window.updated") return false;
+    const payload =
+      activity.payload && typeof activity.payload === "object"
+        ? (activity.payload as { usedTokens?: unknown; maxTokens?: unknown })
+        : undefined;
+    if (typeof payload?.usedTokens !== "number" || !Number.isFinite(payload.usedTokens)) {
+      return true; // it was a context-window activity, just unusable
+    }
+    const maxTokens =
+      typeof payload.maxTokens === "number" && Number.isFinite(payload.maxTokens)
+        ? payload.maxTokens
+        : undefined;
+    events.onContextWindow(payload.usedTokens, maxTokens);
+    return true;
+  };
+
   const handleThreadItem = (item: OrchestrationThreadStreamItem) => {
     if (item.kind === "synchronized") return;
     if (item.kind === "snapshot") {
@@ -193,6 +210,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         } else if (message.role === "assistant") {
           events.onAssistantMessage(message.id, message.text, false);
         }
+      }
+      // Replay only the newest context-window snapshot so reattach shows usage.
+      for (let i = threadDetail.activities.length - 1; i >= 0; i -= 1) {
+        const activity = threadDetail.activities[i];
+        if (activity && emitContextWindow(activity)) break;
       }
       return;
     }
@@ -220,9 +242,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         }
       }
     } else if (event.type === "thread.activity-appended") {
-      const workLogLine = activityToWorkLogLine(event.payload.activity);
-      if (workLogLine) {
-        events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone, workLogLine.body);
+      if (!emitContextWindow(event.payload.activity)) {
+        const workLogLine = activityToWorkLogLine(event.payload.activity);
+        if (workLogLine) {
+          events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone, workLogLine.body);
+        }
       }
     }
     if (threadDetail && threadDetail.title !== previousTitle) events.onTitle(threadDetail.title);
