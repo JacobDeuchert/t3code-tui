@@ -48,6 +48,7 @@ export class App {
   private state: SessionState = "connecting";
   private lastCtrlC = 0;
   private assistant = new Map<string, { md: Markdown; text: string }>();
+  private activities = new Map<string, Text>();
   private handlers: AppHandlers;
 
   constructor(handlers: AppHandlers) {
@@ -99,10 +100,20 @@ export class App {
     this.addBlock(new Text(colors.user("❯ ") + text, 0, 1));
   }
 
-  addActivity(line: string, tone: "tool" | "approval" | "error" = "tool"): void {
+  /** Add or update-in-place the activity line identified by `key`. */
+  upsertActivity(key: string, line: string, tone: "tool" | "approval" | "error" = "tool"): void {
     const color =
       tone === "error" ? colors.error : tone === "approval" ? colors.warn : colors.activity;
-    this.addBlock(new Text(color(`⏺ ${line}`)));
+    const rendered = color(`⏺ ${line}`);
+    const existing = this.activities.get(key);
+    if (existing) {
+      existing.setText(rendered);
+      this.tui.requestRender();
+      return;
+    }
+    const text = new Text(rendered);
+    this.activities.set(key, text);
+    this.addBlock(text);
   }
 
   addNote(text: string): void {

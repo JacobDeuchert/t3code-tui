@@ -35,6 +35,7 @@ import {
 } from "./logic.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import type { ConnectOptions, NetEvents, Session } from "./types.js";
+import { activityToWorkLogLine } from "./worklog.js";
 
 const CREDENTIAL_ERROR =
   "credential expired/invalid — run: t3 auth session issue --token-only > ~/.config/t3code-tui/token";
@@ -219,10 +220,9 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         }
       }
     } else if (event.type === "thread.activity-appended") {
-      const activity = event.payload.activity;
-      // tone "info" is server bookkeeping (checkpoint.captured, context-window.updated, …)
-      if (activity.tone !== "info") {
-        events.onActivity(activity.summary, activity.tone);
+      const workLogLine = activityToWorkLogLine(event.payload.activity);
+      if (workLogLine) {
+        events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone);
       }
     }
     if (threadDetail && threadDetail.title !== previousTitle) events.onTitle(threadDetail.title);

@@ -108,7 +108,7 @@ export async function main(): Promise<void> {
         onAssistantMessage: (id, content, streaming) =>
           app.assistantMessage(id, content, streaming),
         onUserMessage: (_id, content) => app.addUserMessage(content),
-        onActivity: (line, tone) => app.addActivity(line, tone),
+        onActivity: (key, line, tone) => app.upsertActivity(key, line, tone),
         onTitle: (title) => app.setTitle(title),
         onNote: (text) => app.addNote(text),
         onError: (text) => {

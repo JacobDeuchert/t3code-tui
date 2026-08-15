@@ -50,11 +50,11 @@ export function runDemo(): void {
 
         if (!editShown && offset >= REPLY.length / 3) {
           editShown = true;
-          app.addActivity("Edit src/foo.ts");
+          app.upsertActivity("demo-edit", "Edit src/foo.ts");
         }
         if (!testShown && offset >= (REPLY.length * 2) / 3) {
           testShown = true;
-          app.addActivity("Bash pnpm test");
+          app.upsertActivity("demo-bash", "Bash pnpm test");
         }
 
         if (offset >= REPLY.length) {

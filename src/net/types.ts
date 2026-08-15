@@ -15,11 +15,12 @@ export interface NetEvents {
   /** A user message (echoed from the event stream, e.g. history or another client). */
   onUserMessage: (messageId: string, content: string) => void;
   /**
-   * Compact one-liner for a tool call / edit / shell activity. Upstream also
-   * emits tone "info" bookkeeping (checkpoints, context-window updates) — the
-   * net layer drops those; only the tones below reach the UI.
+   * Compact one-liner for a tool call / edit / shell activity. Lifecycle events
+   * of one tool call share a `key` — the UI updates that line in place instead
+   * of appending. Server bookkeeping (tone "info": checkpoints, context-window
+   * updates) is filtered out before reaching the UI.
    */
-  onActivity: (line: string, tone: ActivityTone) => void;
+  onActivity: (key: string, line: string, tone: ActivityTone) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
   /** Non-fatal informational note for the transcript. */
