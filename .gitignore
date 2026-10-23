@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.log
 test/
+.claude/scheduled_tasks.lock
