@@ -4,15 +4,18 @@ import * as RpcGroup from "effect/unstable/rpc/RpcGroup";
 import { EnvironmentAuthorizationError } from "../../vendor/t3code/contracts/auth.js";
 import { ForwardCompatibleArray } from "../../vendor/t3code/contracts/baseSchemas.js";
 import {
-  ClientOrchestrationCommand,
-  DispatchResult,
-  OrchestrationDispatchCommandError,
-  OrchestrationGetSnapshotError,
-  OrchestrationShellStreamItem,
-  OrchestrationSubscribeShellInput,
-  OrchestrationSubscribeThreadInput,
-  OrchestrationThreadStreamItem,
-} from "../../vendor/t3code/contracts/orchestration.js";
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetShellSnapshotError,
+  OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2RpcSchemas,
+  OrchestrationV2ThreadLaunchError,
+} from "../../vendor/t3code/contracts/orchestrationV2.js";
+import {
+  Project,
+  ProjectMutation,
+  ProjectMutationError,
+} from "../../vendor/t3code/contracts/project.js";
 
 export const TuiProviderModel = Schema.Struct({
   slug: Schema.String,
@@ -31,6 +34,16 @@ export const TuiProvider = Schema.Struct({
 });
 
 export const TuiServerConfig = Schema.Struct({
+  environment: Schema.optionalKey(
+    Schema.Struct({
+      capabilities: Schema.optionalKey(
+        Schema.Struct({
+          /** Server picks steer/queue/restart for message.dispatch (deliveryIntent). */
+          serverResolvedCommandContext: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+    }),
+  ),
   providers: ForwardCompatibleArray(TuiProvider),
 });
 export type TuiServerConfig = typeof TuiServerConfig.Type;
@@ -41,22 +54,32 @@ const LooseServerConfigError = Schema.Struct({
 });
 
 export const TuiRpcGroup = RpcGroup.make(
-  Rpc.make("orchestration.dispatchCommand", {
-    payload: ClientOrchestrationCommand,
-    success: DispatchResult,
-    error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+  Rpc.make(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
+    payload: OrchestrationV2RpcSchemas.dispatchCommand.input,
+    success: OrchestrationV2RpcSchemas.dispatchCommand.output,
+    error: Schema.Union([OrchestrationV2DispatchCommandError, EnvironmentAuthorizationError]),
   }),
-  Rpc.make("orchestration.subscribeShell", {
-    payload: OrchestrationSubscribeShellInput,
-    success: OrchestrationShellStreamItem,
-    error: Schema.Union([OrchestrationGetSnapshotError, EnvironmentAuthorizationError]),
+  Rpc.make(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+    payload: OrchestrationV2RpcSchemas.launchThread.input,
+    success: OrchestrationV2RpcSchemas.launchThread.output,
+    error: Schema.Union([OrchestrationV2ThreadLaunchError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(ORCHESTRATION_V2_WS_METHODS.subscribeShell, {
+    payload: OrchestrationV2RpcSchemas.subscribeShell.input,
+    success: OrchestrationV2RpcSchemas.subscribeShell.output,
+    error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
     stream: true,
   }),
-  Rpc.make("orchestration.subscribeThread", {
-    payload: OrchestrationSubscribeThreadInput,
-    success: OrchestrationThreadStreamItem,
-    error: Schema.Union([OrchestrationGetSnapshotError, EnvironmentAuthorizationError]),
+  Rpc.make(ORCHESTRATION_V2_WS_METHODS.subscribeThread, {
+    payload: OrchestrationV2RpcSchemas.subscribeThread.input,
+    success: OrchestrationV2RpcSchemas.subscribeThread.output,
+    error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
     stream: true,
+  }),
+  Rpc.make("projects.mutate", {
+    payload: ProjectMutation,
+    success: Project,
+    error: Schema.Union([ProjectMutationError, EnvironmentAuthorizationError]),
   }),
   Rpc.make("server.getConfig", {
     payload: Schema.Struct({}),

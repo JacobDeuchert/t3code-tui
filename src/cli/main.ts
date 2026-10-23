@@ -1,9 +1,16 @@
 import { parseArgs } from "node:util";
 import { App } from "../ui/app.js";
-import { loadDefaultModel, loadToken, resolveServerUrl } from "./config.js";
+import {
+  loadDefaultModel,
+  loadPanelBindings,
+  loadToken,
+  resolveServerUrl,
+  type PanelBinding,
+} from "./config.js";
 import { runDemo } from "./demo.js";
 import type { ModelChoice, Session, ThreadState } from "../net/types.js";
 import { connect } from "../net/session.js";
+import { HerdrClient } from "../net/herdr.js";
 
 const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
 
@@ -14,7 +21,8 @@ usage:
   t3t --server <url>  server override (default http://localhost:3773, env T3T_SERVER)
   t3t --demo          UI playground without a server
 
-keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)`;
+keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)
+      plus any [[panels]] keys from config.toml (herdr floating panels)`;
 
 function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
   return state;
@@ -82,8 +90,20 @@ export async function main(): Promise<void> {
     }
   }
 
+  let panels: PanelBinding[];
+  try {
+    panels = loadPanelBindings();
+  } catch (err) {
+    console.error(String(err instanceof Error ? err.message : err));
+    process.exitCode = 1;
+    return;
+  }
+
   let session: Session | undefined;
   let activeTurn = false;
+  const herdr = new HerdrClient();
+  // Action ids are just the key strings; the binding carries the rest.
+  const panelsByKey = new Map<string, PanelBinding>(panels.map((panel) => [panel.key, panel]));
 
   const app = new App({
     onSubmit: (text) => {
@@ -91,6 +111,26 @@ export async function main(): Promise<void> {
       session?.sendPrompt(text);
     },
     onInterrupt: () => session?.interrupt(),
+    onKeyAction: (key) => {
+      const panel = panelsByKey.get(key);
+      if (!panel) return;
+      // Fire-and-forget: the popup owns the terminal until its command exits,
+      // and the agent keeps streaming underneath it.
+      void herdr
+        .openPanel({
+          pluginId: panel.pluginId,
+          entrypoint: panel.entrypoint,
+          ...(panel.placement ? { placement: panel.placement } : {}),
+          ...(panel.width !== undefined ? { width: panel.width } : {}),
+          ...(panel.height !== undefined ? { height: panel.height } : {}),
+          cwd: process.cwd(),
+        })
+        .catch((err: unknown) => {
+          app.addErrorNote(
+            `${panel.label}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    },
     onQuit: () => {
       void (async () => {
         app.stop();
@@ -110,6 +150,15 @@ export async function main(): Promise<void> {
   app.start();
   app.setState("connecting");
   if (modelChoice) app.setModelLabel(modelChoice.label);
+
+  if (panels.length > 0) {
+    if (herdr.available) {
+      for (const panel of panels) app.bindKey(panel.key, panel.key);
+      app.addNote(`panels: ${panels.map((p) => `${p.key} ${p.label}`).join(" · ")}`);
+    } else {
+      app.addNote("panels configured but not running inside herdr — keys disabled");
+    }
+  }
 
   try {
     session = await connect(

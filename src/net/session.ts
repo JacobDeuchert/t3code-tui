@@ -12,35 +12,58 @@ import * as Socket from "effect/unstable/socket/Socket";
 import {
   CommandId,
   MessageId,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
-  type ClientOrchestrationCommand,
   type OrchestrationProjectShell,
-  type OrchestrationShellSnapshot,
-  type OrchestrationShellStreamItem,
-  type OrchestrationThread,
-  type OrchestrationThreadStreamItem,
-  type TurnId,
+  type OrchestrationV2Command,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
+  type RunId,
 } from "../../vendor/t3code/contracts/index.js";
-import { applyShellStreamEvent } from "../../vendor/t3code/client-runtime/shellReducer.js";
-import { applyThreadDetailEvent } from "../../vendor/t3code/client-runtime/threadReducer.js";
-import { getLatestThreadForProject } from "../../vendor/t3code/client-runtime/threadSort.js";
+import { applyOrchestrationV2ProjectionEvent } from "../../vendor/t3code/client-runtime/orchestrationV2Projection.js";
+import {
+  applyShellStreamEvent,
+  mergeShellSnapshotProjects,
+} from "../../vendor/t3code/client-runtime/shellReducer.js";
 import {
   deriveThreadState,
   findProjectForWorkspace,
+  latestThreadForProject,
   normalizeWorkspacePath,
   resolveModel,
   truncateThreadTitle,
 } from "./logic.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import type { ConnectOptions, NetEvents, Session } from "./types.js";
-import { activityToWorkLogLine } from "./worklog.js";
+import { turnItemToWorkLogLine } from "./worklog.js";
 
 const CREDENTIAL_ERROR =
   "credential expired/invalid — run: t3 auth session issue --token-only > ~/.config/t3code-tui/token";
 
-type Dispatch = (command: ClientOrchestrationCommand) => Promise<unknown>;
+type Dispatch = (command: OrchestrationV2Command) => Promise<unknown>;
+
+interface Commands {
+  dispatch: Dispatch;
+  launchThread: (input: LaunchThreadInput) => Promise<unknown>;
+  createProject: (input: CreateProjectInput) => Promise<unknown>;
+}
+
+type LaunchThreadInput = Parameters<
+  RpcClient.FromGroup<typeof TuiRpcGroup>["orchestration.launchThread"]
+>[0];
+type CreateProjectInput = Parameters<RpcClient.FromGroup<typeof TuiRpcGroup>["projects.mutate"]>[0];
+
+/** The protocol has no CLI source; "web" is the generic user-facing client. */
+const CREATION_SOURCE = "web" as const;
+
+const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -81,6 +104,8 @@ async function socketUrl(serverUrl: string, token: string): Promise<string> {
   url.pathname = "/ws";
   url.search = "";
   url.searchParams.set("wsTicket", body.ticket);
+  // V2 servers reject the /ws upgrade (426) unless the client declares the protocol.
+  url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
   return url.toString();
 }
 
@@ -114,18 +139,21 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let closed = false;
   let everConnected = false;
   let currentAbort: AbortController | undefined;
-  let activeDispatch: Dispatch | undefined;
+  let activeCommands: Commands | undefined;
   let activeSubscribeThread: ((id: ThreadId) => void) | undefined;
   let activeThreadFiber: Fiber.Fiber<void, unknown> | undefined;
-  let shellSnapshot: OrchestrationShellSnapshot | undefined;
-  let threadDetail: OrchestrationThread | undefined;
+  let shellSnapshot: OrchestrationV2ShellSnapshot | undefined;
+  let projection: OrchestrationV2ThreadProjection | undefined;
   let project: OrchestrationProjectShell | undefined;
   let threadId: ThreadId | undefined;
   let shellSequence: number | undefined;
   let threadSequence: number | undefined;
   let config: TuiServerConfig | undefined;
   let generation = 0;
+  let lastStateKey: string | undefined;
+  let lastTitle: string | undefined;
   const ownMessageIds = new Set<string>();
+  const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
   let commandTail = Promise.resolve();
 
@@ -158,122 +186,127 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       inspect();
     });
 
+  const shellThread = () =>
+    threadId === undefined ? undefined : shellSnapshot?.threads.find((item) => item.id === threadId);
+
   const emitShellState = () => {
-    if (!threadId || !shellSnapshot) return;
-    const shell = shellSnapshot.threads.find((item) => item.id === threadId);
+    const shell = shellThread();
     if (!shell) return;
     const derived = deriveThreadState(shell);
+    // Shell deltas arrive for every thread in the environment; only report changes.
+    const key = [derived.state, derived.detail, derived.runningSince].join("\u001f");
+    if (key === lastStateKey) return;
+    lastStateKey = key;
     events.onState(derived.state, derived.detail, derived.runningSince);
   };
 
-  const handleShellItem = (item: OrchestrationShellStreamItem) => {
+  const emitTitle = (title: string) => {
+    if (title === lastTitle) return;
+    lastTitle = title;
+    events.onTitle(title);
+  };
+
+  const handleShellItem = (item: OrchestrationV2ShellStreamItem) => {
     if (item.kind === "synchronized") return;
     if (item.kind === "snapshot") {
-      shellSnapshot = item.snapshot;
-      shellSequence = item.snapshot.snapshotSequence;
+      shellSnapshot = mergeShellSnapshotProjects(
+        shellSnapshot,
+        item.snapshot,
+        item.resolvedRepositoryIdentityRoots
+          ? { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots }
+          : undefined,
+      );
     } else {
-      if (shellSequence !== undefined && item.sequence <= shellSequence) return;
       if (!shellSnapshot) return;
       shellSnapshot = applyShellStreamEvent(shellSnapshot, item);
-      shellSequence = item.sequence;
     }
+    shellSequence = shellSnapshot.snapshotSequence;
     notifyShell();
     emitShellState();
   };
 
-  const emitContextWindow = (activity: { kind: string; payload: unknown }) => {
-    if (activity.kind !== "context-window.updated") return false;
-    const payload =
-      activity.payload && typeof activity.payload === "object"
-        ? (activity.payload as { usedTokens?: unknown; maxTokens?: unknown })
-        : undefined;
-    if (typeof payload?.usedTokens !== "number" || !Number.isFinite(payload.usedTokens)) {
-      return true; // it was a context-window activity, just unusable
-    }
-    const maxTokens =
-      typeof payload.maxTokens === "number" && Number.isFinite(payload.maxTokens)
-        ? payload.maxTokens
-        : undefined;
-    events.onContextWindow(payload.usedTokens, maxTokens);
-    return true;
+  const emitContextWindow = (turn: OrchestrationV2ProviderTurn | undefined) => {
+    const usage = turn?.tokenUsage;
+    if (!usage) return;
+    events.onContextWindow(usage.usedTokens, usage.maxTokens ?? undefined);
   };
 
-  const handleThreadItem = (item: OrchestrationThreadStreamItem) => {
-    if (item.kind === "synchronized") return;
-    if (item.kind === "snapshot") {
-      threadDetail = item.snapshot.thread;
-      threadSequence = item.snapshot.snapshotSequence;
-      events.onTitle(threadDetail.title);
-      for (const message of threadDetail.messages) {
-        if (message.role === "user") {
-          if (!ownMessageIds.delete(message.id)) events.onUserMessage(message.id, message.text);
-        } else if (message.role === "assistant") {
-          events.onAssistantMessage(message.id, message.text, false);
-        }
-      }
-      // Replay only the newest context-window snapshot so reattach shows usage.
-      for (let i = threadDetail.activities.length - 1; i >= 0; i -= 1) {
-        const activity = threadDetail.activities[i];
-        if (activity && emitContextWindow(activity)) break;
-      }
-      return;
-    }
-    const event = item.event;
-    if (threadSequence !== undefined && event.sequence <= threadSequence) return;
-    threadSequence = event.sequence;
-    if (!threadDetail) return;
-    const previousTitle = threadDetail.title;
-    const reduced = applyThreadDetailEvent(threadDetail, event);
-    if (reduced.kind === "updated") threadDetail = reduced.thread;
-    if (reduced.kind === "deleted") threadDetail = undefined;
-
-    if (event.type === "thread.message-sent") {
-      const message = event.payload;
-      if (message.role === "user") {
-        if (!ownMessageIds.delete(message.messageId)) {
-          events.onUserMessage(message.messageId, message.text);
-        }
-      } else if (message.role === "assistant") {
-        if (message.streaming) {
-          events.onAssistantMessage(message.messageId, message.text, true);
-        } else {
-          const full = threadDetail?.messages.find((entry) => entry.id === message.messageId)?.text;
-          events.onAssistantMessage(message.messageId, full ?? message.text, false);
-        }
-      }
-    } else if (event.type === "thread.activity-appended") {
-      if (!emitContextWindow(event.payload.activity)) {
-        const providerItemId = event.metadata.providerItemId;
-        const workLogLine = activityToWorkLogLine(
-          event.payload.activity,
-          providerItemId !== undefined ? { providerItemId: String(providerItemId) } : undefined,
-        );
+  /** Render (or update in place) one timeline row. Idempotent per item. */
+  const renderTurnItem = (item: OrchestrationV2TurnItem) => {
+    // Nested rows (e.g. a subagent's own tool calls) stay behind their parent line.
+    if (item.parentItemId !== null) return;
+    switch (item.type) {
+      case "user_message":
+        if (renderedUserMessages.has(item.messageId)) return;
+        renderedUserMessages.add(item.messageId);
+        if (!ownMessageIds.delete(item.messageId)) events.onUserMessage(item.messageId, item.text);
+        return;
+      case "assistant_message":
+        // Items carry the full text so far; the UI replaces rather than appends.
+        if (item.text.length > 0) events.onAssistantMessage(item.messageId, item.text, false);
+        return;
+      default: {
+        const workLogLine = turnItemToWorkLogLine(item);
         if (workLogLine) {
           events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone, workLogLine.body);
         }
       }
     }
-    if (threadDetail && threadDetail.title !== previousTitle) events.onTitle(threadDetail.title);
   };
 
-  async function ensureProject(dispatch: Dispatch): Promise<OrchestrationProjectShell> {
+  const handleThreadItem = (item: OrchestrationV2ThreadStreamItem) => {
+    if (item.kind === "synchronized") return;
+    if (item.kind === "unknown-event") {
+      threadSequence = Math.max(threadSequence ?? 0, item.sequence);
+      return;
+    }
+    if (item.kind === "snapshot") {
+      projection = item.projection;
+      threadSequence = item.snapshotSequence;
+      emitTitle(projection.thread.title);
+      const rows = [...projection.visibleTurnItems].sort((a, b) => a.position - b.position);
+      for (const row of rows) renderTurnItem(row.item);
+      let latestUsage: OrchestrationV2ProviderTurn | undefined;
+      for (const turn of projection.providerTurns) {
+        const updatedAt = turn.tokenUsage?.updatedAt;
+        if (updatedAt && (!latestUsage || updatedAt > latestUsage.tokenUsage!.updatedAt)) {
+          latestUsage = turn;
+        }
+      }
+      emitContextWindow(latestUsage);
+      return;
+    }
+    if (threadSequence !== undefined && item.sequence <= threadSequence) return;
+    threadSequence = item.sequence;
+    const event = item.event;
+    const next = applyOrchestrationV2ProjectionEvent(projection ?? null, event);
+    if (!next) return;
+    projection = next;
+    if (event.type === "turn-item.updated") {
+      const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
+      if (visible) renderTurnItem(event.payload);
+    } else if (event.type === "provider-turn.updated") {
+      emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id));
+    }
+    emitTitle(next.thread.title);
+  };
+
+  async function ensureProject(commands: Commands): Promise<OrchestrationProjectShell> {
     const existing = shellSnapshot
       ? findProjectForWorkspace(shellSnapshot.projects, cwdCandidates)
       : undefined;
     if (existing) return existing;
 
-    const command: ClientOrchestrationCommand = {
-      type: "project.create",
-      commandId: CommandId.make(randomUUID()),
-      projectId: ProjectId.make(randomUUID()),
-      title: path.basename(normalizeWorkspacePath(opts.cwd)) || "Project",
-      workspaceRoot: normalizeWorkspacePath(opts.cwd),
-      createWorkspaceRootIfMissing: true,
-      defaultModelSelection: null,
-      createdAt: new Date().toISOString(),
-    };
     try {
-      await dispatch(command);
+      await commands.createProject({
+        type: "project.create",
+        commandId: CommandId.make(randomUUID()),
+        projectId: ProjectId.make(randomUUID()),
+        title: path.basename(normalizeWorkspacePath(opts.cwd)) || "Project",
+        workspaceRoot: normalizeWorkspacePath(opts.cwd),
+        createWorkspaceRootIfMissing: true,
+        defaultModelSelection: null,
+      });
     } catch (error) {
       const winner = await waitForProject(1_500);
       if (winner) return winner;
@@ -296,9 +329,12 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     const program = Effect.gen(function* () {
       const client = yield* RpcClient.make(TuiRpcGroup);
       config = yield* client["server.getConfig"]({});
-      const dispatch: Dispatch = (command) =>
-        Effect.runPromise(client["orchestration.dispatchCommand"](command));
-      activeDispatch = dispatch;
+      const commands: Commands = {
+        dispatch: (command) => Effect.runPromise(client["orchestration.dispatchCommand"](command)),
+        launchThread: (input) => Effect.runPromise(client["orchestration.launchThread"](input)),
+        createProject: (input) => Effect.runPromise(client["projects.mutate"](input)),
+      };
+      activeCommands = commands;
       activeSubscribeThread = (id) => {
         activeThreadFiber?.interruptUnsafe();
         const input =
@@ -343,11 +379,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         );
       } else if (!project) {
         project = yield* Effect.tryPromise({
-          try: () => ensureProject(dispatch),
+          try: () => ensureProject(commands),
           catch: (error) => error,
         });
         if (opts.continueThread && !threadId) {
-          const latest = getLatestThreadForProject(shellSnapshot?.threads ?? [], project.id, "updated_at");
+          const latest = latestThreadForProject(shellSnapshot?.threads ?? [], project.id);
           if (!latest) throw new Error("no threads for this project — start one with plain t3t");
           threadId = latest.id;
         }
@@ -364,7 +400,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       await Effect.runPromise(program, { signal: controller.signal });
     } finally {
       if (generation === attemptGeneration) {
-        activeDispatch = undefined;
+        activeCommands = undefined;
         activeSubscribeThread = undefined;
       }
     }
@@ -391,6 +427,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           readyReject(new Error(actionable));
           return;
         }
+        lastStateKey = undefined;
         events.onState("disconnected");
         currentAbort = new AbortController();
         await new Promise<void>((resolve) => {
@@ -417,63 +454,72 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     commandTail = commandTail.then(work, work).catch(reportDispatchError);
   };
 
+  /** The run Esc should stop: the shell's active run, else the newest unfinished one. */
+  const activeRunId = (): RunId | undefined =>
+    shellThread()?.activeRunId ??
+    projection?.runs.findLast((run) => ACTIVE_RUN_STATUSES.has(run.status))?.id;
+
   return {
     hasThread: () => threadId !== undefined,
     sendPrompt: (text) => {
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot send prompts");
-        const dispatch = activeDispatch;
-        if (!dispatch) throw new Error("not connected — prompt was not sent");
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — prompt was not sent");
         if (!project || !config) throw new Error("session is not ready to send prompts");
-        const first = threadId === undefined;
-        const id = threadId ?? ThreadId.make(randomUUID());
         const messageId = MessageId.make(randomUUID());
-        const selected = resolveModel(opts.modelChoice, project.defaultModelSelection, config);
-        if (!selected) {
-          throw new Error("no model available — pass --instance <id> --model <model>");
-        }
-        if (first && selected.automatic) events.onNote(`using model ${selected.label}`);
         ownMessageIds.add(messageId);
-        const now = new Date().toISOString();
-        const command: ClientOrchestrationCommand = {
-          type: "thread.turn.start",
-          commandId: CommandId.make(randomUUID()),
-          threadId: id,
-          message: { messageId, role: "user", text, attachments: [] },
-          modelSelection: { instanceId: ProviderInstanceId.make(selected.instanceId), model: selected.model },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          ...(first
-            ? {
-                titleSeed: truncateThreadTitle(text) || "New thread",
-                bootstrap: {
-                  createThread: {
-                    projectId: project.id,
-                    title: truncateThreadTitle(text) || "New thread",
-                    modelSelection: {
-                      instanceId: ProviderInstanceId.make(selected.instanceId),
-                      model: selected.model,
-                    },
-                    runtimeMode: "full-access" as const,
-                    interactionMode: "default" as const,
-                    branch: null,
-                    worktreePath: null,
-                    createdAt: now,
-                  },
-                },
-              }
-            : {}),
-          createdAt: now,
-        };
         try {
-          await dispatch(command);
+          if (threadId === undefined) {
+            const selected = resolveModel(opts.modelChoice, project.defaultModelSelection, config);
+            if (!selected) {
+              throw new Error("no model available — pass --instance <id> --model <model>");
+            }
+            if (selected.automatic) events.onNote(`using model ${selected.label}`);
+            const id = ThreadId.make(randomUUID());
+            await commands.launchThread({
+              commandId: CommandId.make(randomUUID()),
+              creationSource: CREATION_SOURCE,
+              threadId: id,
+              projectId: project.id,
+              title: truncateThreadTitle(text) || "New thread",
+              generateTitle: true,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make(selected.instanceId),
+                model: selected.model,
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: { type: "root" },
+              initialMessage: { messageId, text, attachments: [] },
+            });
+            threadId = id;
+            activeSubscribeThread?.(id);
+            emitShellState();
+            return;
+          }
+          const serverResolves =
+            config.environment?.capabilities?.serverResolvedCommandContext === true;
+          await commands.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(randomUUID()),
+            createdBy: "user",
+            creationSource: CREATION_SOURCE,
+            threadId,
+            messageId,
+            text,
+            attachments: [],
+            // Mid-run prompts: the server steers or queues per provider capability;
+            // older servers get an explicit queue so nothing is interrupted.
+            ...(serverResolves ? { deliveryIntent: "auto" as const } : {}),
+            dispatchMode:
+              serverResolves || activeRunId() === undefined
+                ? { type: "start_immediately" }
+                : { type: "queue_after_active" },
+          });
         } catch (error) {
           ownMessageIds.delete(messageId);
           throw error;
-        }
-        if (first) {
-          threadId = id;
-          activeSubscribeThread?.(id);
         }
       });
     },
@@ -481,22 +527,22 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot interrupt turns");
         if (!threadId) return;
-        const dispatch = activeDispatch;
-        if (!dispatch) throw new Error("not connected — interrupt was not sent");
-        const activeTurnId = shellSnapshot?.threads.find((item) => item.id === threadId)?.session
-          ?.activeTurnId;
-        await dispatch({
-          type: "thread.turn.interrupt",
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — interrupt was not sent");
+        const runId = activeRunId();
+        if (!runId) return;
+        await commands.dispatch({
+          type: "run.interrupt",
           commandId: CommandId.make(randomUUID()),
           threadId,
-          ...(activeTurnId ? { turnId: activeTurnId as TurnId } : {}),
-          createdAt: new Date().toISOString(),
+          runId,
+          holdQueue: true,
         });
       });
     },
     close: async () => {
       closed = true;
-      activeDispatch = undefined;
+      activeCommands = undefined;
       activeSubscribeThread = undefined;
       activeThreadFiber?.interruptUnsafe();
       currentAbort?.abort();

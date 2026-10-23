@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { OrchestrationThreadActivity } from "../../vendor/t3code/contracts/index.js";
+import type { OrchestrationV2TurnItem } from "../../vendor/t3code/contracts/index.js";
 
 export interface WorkLogLine {
   key: string;
@@ -9,7 +9,6 @@ export interface WorkLogLine {
 }
 
 type RecordValue = Record<string, unknown>;
-type LifecycleStatus = "inProgress" | "completed" | "failed" | "declined" | "stopped";
 
 const MAX_LINE_LENGTH = 120;
 
@@ -31,19 +30,6 @@ function truncate(value: string, limit = MAX_LINE_LENGTH): string {
   const normalized = inline(value);
   if (normalized.length <= limit) return normalized;
   return `${normalized.slice(0, limit - 1).trimEnd()}…`;
-}
-
-function stripExitCode(value: string): string {
-  return value.replace(/\s*<exited with exit code \d+>\s*$/iu, "").trim();
-}
-
-function formatCommand(value: unknown): string | null {
-  const direct = asString(value);
-  if (direct) return direct;
-  if (!Array.isArray(value)) return null;
-  const parts = value.map(asString).filter((part): part is string => part !== null);
-  if (parts.length === 0) return null;
-  return parts.map((part) => (/\s|["'`]/u.test(part) ? `"${part.replace(/"/gu, '\\"')}"` : part)).join(" ");
 }
 
 function unwrapShellCommand(value: string): string {
@@ -69,124 +55,6 @@ function unwrapShellCommand(value: string): string {
     return command.slice(1, -1).trim() || value;
   }
   return command;
-}
-
-function extractCommand(payload: RecordValue | null): string | null {
-  const data = asRecord(payload?.data);
-  const item = asRecord(data?.item);
-  const input = asRecord(item?.input);
-  const result = asRecord(item?.result);
-  const itemType = asString(payload?.itemType);
-  const detail = asString(payload?.detail);
-  const candidates: unknown[] = [
-    payload?.command,
-    payload?.rawCommand,
-    item?.command,
-    input?.command,
-    result?.command,
-    data?.command,
-    data?.rawCommand,
-    itemType === "command_execution" && detail ? stripExitCode(detail) : null,
-  ];
-  for (const candidate of candidates) {
-    const command = formatCommand(candidate);
-    if (command) return unwrapShellCommand(command);
-  }
-  return null;
-}
-
-function addChangedFile(target: string[], seen: Set<string>, value: unknown): void {
-  const path = asString(value);
-  if (!path || seen.has(path)) return;
-  seen.add(path);
-  target.push(path);
-}
-
-function collectChangedFiles(
-  value: unknown,
-  target: string[],
-  seen: Set<string>,
-  depth: number,
-): void {
-  if (depth > 4 || target.length >= 12) return;
-  if (Array.isArray(value)) {
-    for (const entry of value) collectChangedFiles(entry, target, seen, depth + 1);
-    return;
-  }
-  const record = asRecord(value);
-  if (!record) return;
-  for (const field of ["path", "filePath", "relativePath", "filename", "newPath", "oldPath"]) {
-    addChangedFile(target, seen, record[field]);
-  }
-  for (const field of [
-    "item",
-    "result",
-    "input",
-    "data",
-    "changes",
-    "files",
-    "edits",
-    "patch",
-    "patches",
-    "operations",
-  ]) {
-    if (field in record) collectChangedFiles(record[field], target, seen, depth + 1);
-  }
-}
-
-function extractChangedFiles(payload: RecordValue | null): string[] {
-  const files: string[] = [];
-  collectChangedFiles(asRecord(payload?.data), files, new Set<string>(), 0);
-  return files;
-}
-
-function extractToolCallId(payload: RecordValue | null): string | null {
-  const data = asRecord(payload?.data);
-  const item = asRecord(data?.item);
-  return (
-    asString(data?.toolCallId) ??
-    asString(item?.toolCallId) ??
-    asString(payload?.toolCallId)
-  );
-}
-
-function extractRequestId(payload: RecordValue | null): string | null {
-  return asString(payload?.requestId) ?? asString(asRecord(payload?.metadata)?.requestId);
-}
-
-function extractLifecycleStatus(payload: RecordValue | null): LifecycleStatus | null {
-  const status = payload?.status;
-  return status === "inProgress" ||
-    status === "completed" ||
-    status === "failed" ||
-    status === "declined" ||
-    status === "stopped"
-    ? status
-    : null;
-}
-
-function normalizeLabel(value: string): string {
-  return inline(value)
-    .replace(/\s+started\s*$/iu, "")
-    .replace(/\s+(?:complete|completed)\s*$/iu, "")
-    .trim();
-}
-
-function fallbackKey(label: string, itemType: string, detail: string): string | null {
-  const normalized = normalizeLabel(label);
-  if (!normalized && !itemType && !detail) return null;
-  return [itemType, normalized, detail].join("\u001f");
-}
-
-function changedFilesPreview(files: string[]): string | null {
-  if (files.length === 0) return null;
-  const shown = files.slice(0, 3).join(", ");
-  return files.length > 3 ? `${shown}, +${files.length - 3} more` : shown;
-}
-
-interface StructuredToolDetail {
-  toolName: string;
-  argument: string | null;
 }
 
 function displayPath(value: string): string {
@@ -232,23 +100,6 @@ function extractStructuredToolArgument(toolName: string, args: RecordValue): str
     if (candidate) return candidate;
   }
   return null;
-}
-
-function parseStructuredToolDetail(detail: string | null): StructuredToolDetail | null {
-  if (!detail) return null;
-  const match = /^([A-Za-z_][\w-]*): (\{.*)$/su.exec(detail);
-  if (!match?.[1] || !match[2]) return null;
-  const toolName = match[1];
-  try {
-    const parsed: unknown = JSON.parse(match[2]);
-    const args = asRecord(parsed);
-    return {
-      toolName,
-      argument: args && !Array.isArray(parsed) ? extractStructuredToolArgument(toolName, args) : null,
-    };
-  } catch {
-    return { toolName, argument: null };
-  }
 }
 
 const BODY_LINE_LENGTH = 200;
@@ -301,34 +152,62 @@ function capMultiEditBody(lines: string[]): string[] {
   return [...lines.slice(0, 23), `… +${lines.length - 23} more`];
 }
 
-function fileChangeBody(input: RecordValue): readonly string[] | undefined {
-  const edits = input.edits;
+function asText(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/** Unified-diff text (Codex) → its +/- lines, without file headers. */
+function unifiedDiffBody(diff: string): readonly string[] | undefined {
+  const changed = bodyLines(diff).filter(
+    (line) => /^[+-]/u.test(line) && !line.startsWith("+++") && !line.startsWith("---"),
+  );
+  if (changed.length === 0) return undefined;
+  return capMultiEditBody(changed);
+}
+
+/**
+ * Body for a file_change item. Claude puts its structured tool result (JSON:
+ * oldString/newString, or content for a create) into diffStr; other providers
+ * send oldStr/newStr or a unified diff.
+ */
+function fileChangeBody(
+  item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
+): readonly string[] | undefined {
+  if (item.oldStr !== undefined && item.newStr !== undefined) {
+    const body = editBody(item.oldStr, item.newStr);
+    return body.length > 0 ? body : undefined;
+  }
+  const diff = item.diffStr;
+  if (!diff) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(diff);
+  } catch {
+    return unifiedDiffBody(diff);
+  }
+  const result = asRecord(parsed);
+  if (!result) return undefined;
+  const edits = result.edits;
   if (Array.isArray(edits)) {
     const blocks: string[][] = [];
     for (const value of edits) {
       const edit = asRecord(value);
-      const oldValue = typeof edit?.old_string === "string" ? edit.old_string : null;
-      const newValue = typeof edit?.new_string === "string" ? edit.new_string : null;
+      const oldValue = asText(edit?.old_string ?? edit?.oldString);
+      const newValue = asText(edit?.new_string ?? edit?.newString);
       if (oldValue === null || newValue === null) continue;
       const block = editBody(oldValue, newValue);
       if (block.length > 0) blocks.push(block);
     }
     if (blocks.length === 0) return undefined;
-    return capMultiEditBody(blocks.flatMap((block, index) => index === 0 ? block : ["···", ...block]));
+    return capMultiEditBody(blocks.flatMap((block, index) => (index === 0 ? block : ["···", ...block])));
   }
-
-  const oldValue = typeof input.old_string === "string" ? input.old_string : null;
-  const newValue = typeof input.new_string === "string" ? input.new_string : null;
+  const oldValue = asText(result.oldString ?? result.old_string);
+  const newValue = asText(result.newString ?? result.new_string);
   if (oldValue !== null && newValue !== null) {
     const body = editBody(oldValue, newValue);
     return body.length > 0 ? body : undefined;
   }
-
-  const content = typeof input.content === "string"
-    ? input.content
-    : typeof input.new_source === "string"
-      ? input.new_source
-      : null;
+  const content = asText(result.content);
   if (content !== null) {
     const body = writeBody(content);
     return body.length > 0 ? body : undefined;
@@ -336,83 +215,100 @@ function fileChangeBody(input: RecordValue): readonly string[] | undefined {
   return undefined;
 }
 
-function isApprovalActivity(kind: string): boolean {
-  return kind === "approval.requested" ||
-    kind === "approval.resolved" ||
-    kind === "user-input.requested" ||
-    kind === "user-input.resolved";
+function isFileCreate(item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>): boolean {
+  if (item.changes?.some((change) => change.operation === "add" || change.operation === "create")) {
+    return true;
+  }
+  if (!item.diffStr) return false;
+  try {
+    return asRecord(JSON.parse(item.diffStr))?.type === "create";
+  } catch {
+    return false;
+  }
 }
 
-export function activityToWorkLogLine(
-  activity: OrchestrationThreadActivity,
-  options?: { providerItemId?: string },
-): WorkLogLine | null {
-  const approvalActivity = isApprovalActivity(activity.kind);
-  if (activity.kind === "task.started") return null;
-  if (activity.tone === "info" && !approvalActivity && activity.kind !== "tool.started") return null;
+const RUNNING_STATUSES = new Set<OrchestrationV2TurnItem["status"]>(["idle", "pending", "running", "waiting"]);
+const FAILED_STATUSES = new Set<OrchestrationV2TurnItem["status"]>(["failed", "cancelled", "interrupted"]);
 
-  const payload = asRecord(activity.payload);
-  if (
-    (activity.kind === "tool.updated" || activity.kind === "tool.completed") &&
-    asString(payload?.detail)?.startsWith("ExitPlanMode:")
-  ) {
-    return null;
-  }
-
-  const label = normalizeLabel(
-    asString(payload?.toolTitle) ?? asString(payload?.title) ?? activity.summary,
-  );
-  const data = asRecord(payload?.data);
-  const dataInput = asRecord(data?.input);
-  const itemType = asString(payload?.itemType) ?? "";
-  const inputPath = itemType === "file_change" && dataInput
-    ? firstString(dataInput, ["file_path", "path", "filePath", "notebook_path"])
-    : null;
-  const rawDetail = asString(payload?.detail);
-  const structuredDetail = parseStructuredToolDetail(rawDetail);
-  const command = extractCommand(payload);
-  const files = extractChangedFiles(payload);
-  const detail = inputPath
-    ? displayPath(inputPath)
-    : structuredDetail
-      ? structuredDetail.argument
-      : command ?? changedFilesPreview(files) ?? (rawDetail ? stripExitCode(rawDetail) : null);
-  const status = extractLifecycleStatus(payload);
-  const failedStatus = status === "failed" || status === "declined" || status === "stopped";
-
-  const dataToolName = inputPath ? asString(data?.toolName) : null;
-  const displayLabel = (dataToolName ?? structuredDetail?.toolName ?? label) || activity.summary;
-  let line = displayLabel;
-  if (failedStatus) {
-    line = `${line} ✗${detail ? ` ${detail}` : ""} (${status})`;
-  } else if (detail && normalizeLabel(detail).toLowerCase() !== displayLabel.toLowerCase()) {
+function compose(
+  item: OrchestrationV2TurnItem,
+  label: string,
+  detail: string | null,
+  options: { failed?: boolean; tone?: WorkLogLine["tone"]; body?: readonly string[] | undefined } = {},
+): WorkLogLine {
+  const failed = options.failed === true || FAILED_STATUSES.has(item.status);
+  let line = label;
+  if (failed) {
+    line = `${line} ✗${detail ? ` ${detail}` : ""} (${FAILED_STATUSES.has(item.status) ? item.status : "failed"})`;
+  } else if (detail && inline(detail).toLowerCase() !== label.toLowerCase()) {
     line = `${line} · ${detail}`;
   }
-  if (activity.kind === "tool.started" || status === "inProgress") line = `${line} …`;
-
-  // providerItemId (event metadata) is the only id present on ALL lifecycle
-  // events of one tool call — tool.started carries no payload.data/toolCallId,
-  // so keying on toolCallId first would split started vs completed lines.
-  const key =
-    options?.providerItemId ??
-    extractToolCallId(payload) ??
-    (approvalActivity ? extractRequestId(payload) : null) ??
-    fallbackKey(label, itemType, rawDetail ?? "") ??
-    activity.id;
-
-  const body = itemType === "file_change" && dataInput && (status === "completed" || status === "failed")
-    ? fileChangeBody(dataInput)
-    : undefined;
+  if (RUNNING_STATUSES.has(item.status)) line = `${line} …`;
   return {
-    key,
+    key: item.id,
     line: truncate(line),
-    tone: approvalActivity
-      ? "approval"
-      : activity.tone === "error"
-        ? "error"
-        : activity.tone === "approval"
-          ? "approval"
-          : "tool",
-    ...(body ? { body } : {}),
+    tone: options.tone ?? "tool",
+    ...(options.body && options.body.length > 0 ? { body: options.body } : {}),
   };
+}
+
+/**
+ * One compact transcript line per tool-like turn item, keyed by the item id
+ * (stable across its updates). Messages, reasoning and server bookkeeping
+ * return null — they are rendered elsewhere or not at all.
+ */
+export function turnItemToWorkLogLine(item: OrchestrationV2TurnItem): WorkLogLine | null {
+  switch (item.type) {
+    case "command_execution": {
+      // Workspace setup is server bookkeeping (upstream turnItemIsWorkspacePreparation);
+      // preparation failures arrive as their own error item.
+      if (item.input === "Preparing workspace") return null;
+      const command = unwrapShellCommand(inline(item.input));
+      const failed =
+        item.outputIndicatesFailure === true || (item.exitCode !== undefined && item.exitCode !== 0);
+      return compose(item, "Bash", command || null, { failed });
+    }
+    case "file_change": {
+      const label = item.title?.trim() || (isFileCreate(item) ? "Write" : "Edit");
+      const settled = item.status === "completed" || item.status === "failed";
+      return compose(item, label, displayPath(item.fileName), {
+        body: settled ? fileChangeBody(item) : undefined,
+      });
+    }
+    case "dynamic_tool": {
+      const toolName = item.toolName ?? item.title?.trim() ?? "Tool";
+      if (toolName === "ExitPlanMode") return null;
+      const input = asRecord(item.input);
+      const argument = input && !Array.isArray(item.input) ? extractStructuredToolArgument(toolName, input) : null;
+      // Upstream titles (e.g. "Skill: name") beat the raw tool name when present.
+      const label = item.title?.startsWith("Skill:") ? item.title : toolName;
+      return compose(item, label, argument);
+    }
+    case "file_search": {
+      const label = item.title?.trim() || "Search";
+      return compose(item, label, item.pattern ?? null);
+    }
+    case "web_search":
+      return compose(item, "WebSearch", item.patterns?.join(", ") ?? item.title ?? null);
+    case "subagent":
+      return compose(item, "Agent", item.progress ?? truncate(item.prompt, 80));
+    case "todo_list": {
+      const done = item.steps.filter((step) => step.status === "completed").length;
+      return compose(item, "Todos", `${done}/${item.steps.length} done`);
+    }
+    case "approval_request":
+      return compose(item, `Approval needed (${item.requestKind})`, item.prompt ?? item.appName ?? null, {
+        tone: "approval",
+      });
+    case "user_input_request":
+      return compose(item, "Question", item.questions[0]?.question ?? null, { tone: "approval" });
+    case "error":
+      return { key: item.id, line: truncate(`Error · ${item.failure.message}`), tone: "error" };
+    case "compaction":
+      return compose(item, "Context compacted", null);
+    case "system_notice":
+      return compose(item, item.message, null);
+    default:
+      return null;
+  }
 }

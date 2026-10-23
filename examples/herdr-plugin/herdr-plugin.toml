@@ -1,0 +1,35 @@
+id = "local.t3t-panels"
+name = "t3t Panels"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Floating panels opened from t3code-tui keybinds"
+platforms = ["linux", "macos"]
+
+# Floating panels opened by t3code-tui keybinds. `placement = "popup"` gives a
+# session-modal terminal float: it owns all input (Escape included), leaves the
+# tiled layout alone, and closes when the command exits. The TUI passes the
+# thread's cwd on each `plugin.pane.open`, so these run where the agent works.
+
+[[panes]]
+id = "lazygit"
+title = "lazygit"
+placement = "popup"
+width = "90%"
+height = "90%"
+command = ["lazygit"]
+
+[[panes]]
+id = "editor"
+title = "editor"
+placement = "popup"
+width = "95%"
+height = "95%"
+command = ["nvim", "."]
+
+[[panes]]
+id = "shell"
+title = "shell"
+placement = "popup"
+width = "80%"
+height = "60%"
+command = ["zsh"]

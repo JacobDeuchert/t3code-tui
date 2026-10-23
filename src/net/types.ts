@@ -26,7 +26,7 @@ export interface NetEvents {
   onActivity: (key: string, line: string, tone: ActivityTone, body?: readonly string[]) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
-  /** Latest provider context-window usage (from context-window.updated activities). */
+  /** Latest provider context-window usage (from provider-turn token usage). */
   onContextWindow: (usedTokens: number, maxTokens?: number) => void;
   /** Non-fatal informational note for the transcript. */
   onNote: (text: string) => void;
@@ -56,7 +56,7 @@ export interface ConnectOptions {
 }
 
 export interface Session {
-  /** Send a prompt. On a draft session this creates the thread (bootstrap.createThread). */
+  /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread). */
   sendPrompt: (text: string) => void;
   /** Interrupt the running turn. */
   interrupt: () => void;

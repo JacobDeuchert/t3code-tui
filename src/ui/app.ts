@@ -1,6 +1,7 @@
 import {
   Editor,
   isKeyRelease,
+  type KeyId,
   Markdown,
   matchesKey,
   ProcessTerminal,
@@ -21,6 +22,8 @@ export interface AppHandlers {
   onSubmit: (text: string) => void;
   onInterrupt: () => void;
   onQuit: () => void;
+  /** Fired for a key registered via `bindKey`; the id is caller-defined. */
+  onKeyAction?: (id: string) => void;
 }
 
 const STATE_LABEL: Record<SessionState, string> = {
@@ -74,6 +77,7 @@ export class App {
   private runningTimer: NodeJS.Timeout | undefined;
   private contextWindow: { used: number; max?: number } | undefined;
   private handlers: AppHandlers;
+  private keyActions = new Map<KeyId, string>();
 
   constructor(handlers: AppHandlers) {
     this.handlers = handlers;
@@ -96,6 +100,15 @@ export class App {
 
   start(): void {
     this.tui.start();
+  }
+
+  /**
+   * Register a global key. Checked after the built-in Esc/Ctrl+C/Ctrl+D keys
+   * and before the editor sees the input, so bind modifier chords only —
+   * printable keys belong to the prompt.
+   */
+  bindKey(key: KeyId, actionId: string): void {
+    this.keyActions.set(key, actionId);
   }
 
   stop(): void {
@@ -249,6 +262,12 @@ export class App {
         this.addNote("press Ctrl+C again to quit (agent keeps running server-side)");
       }
       return { consume: true };
+    }
+    for (const [key, actionId] of this.keyActions) {
+      if (matchesKey(data, key)) {
+        this.handlers.onKeyAction?.(actionId);
+        return { consume: true };
+      }
     }
     return undefined;
   }

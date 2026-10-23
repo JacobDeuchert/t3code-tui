@@ -1,5 +1,9 @@
 # t3code API integration report (for a minimal external TypeScript client)
 
+> **Superseded (2026-10-03):** this describes the V1 orchestration protocol. t3code moved to
+> orchestration V2 (`de34391427`); see PLAN.md "Server integration" and `src/net/` for the
+> current wire contract.
+
 Source repo: `/home/dev/src/github/t3code` (read-only research; nothing modified).
 All paths below are absolute. Effect version everywhere: **`effect@4.0.0-beta.103`** (v4 beta — RPC lives under `effect/unstable/rpc`, sockets under `effect/unstable/socket`).
 

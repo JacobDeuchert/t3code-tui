@@ -40,8 +40,8 @@ Modeled on existing agent CLIs (claude/codex):
   **not created until the first prompt is sent** (see "Thread creation" below). If the project
   doesn't exist on the server, it is created from the cwd first.
 - `t3t -c` / `--continue` — resume the most recent thread for this directory. "Most recent"
-  reuses upstream's sort rule (`threadSort.ts`) verbatim: latest user activity (with timestamp
-  fallbacks), **archived threads excluded**, ID tie-breaker. Snoozed/settled/errored/empty
+  mirrors upstream's sort rule (`threadSort.ts`, reimplemented in `src/net/logic.ts`): latest user
+  message (with timestamp fallbacks), **archived threads excluded**, ID tie-breaker. Snoozed/settled/errored/empty
   threads stay eligible.
 - `t3t --agent <driver> --model <model>` — bypass the picker. Resolves the driver name to a
   provider **`instanceId`** (the only stable routing key); errors if multiple configured
@@ -77,22 +77,25 @@ copy-mode, gone on exit), Bun-first with a Zig FFI native binary (heavier on Nix
 
 ## Server integration
 
-Facts verified against the t3code repo (`../t3code`) on 2026-08-15, corrected after review:
+Facts verified against the t3code repo (`../t3code`) on 2026-08-15, corrected after review;
+**re-verified 2026-10-03 for orchestration V2** (upstream `de34391427`, server 0.0.45):
 
-- **Protocol**: Effect RPC over one WebSocket at `/ws`. Contracts under
-  `packages/contracts/src/` (`orchestration.ts` is the core).
+- **Protocol**: Effect RPC over one WebSocket at `/ws?wsTicket=…&orchestrationProtocol=2` (V2
+  servers answer 426 without the protocol param). Contracts under `packages/contracts/src/`
+  (`orchestrationV2.ts` is the core).
 - **Thread creation (lazy bootstrap)**: like the official web client, the first prompt of a new
-  session is dispatched as `thread.turn.start` with `bootstrap.createThread` — thread + turn are
-  created atomically. Until then the TUI is in local draft mode (picker done, nothing on the
+  session goes through the `orchestration.launchThread` RPC with `initialMessage` — thread + run
+  are created atomically. Later prompts are `message.dispatch` commands (`deliveryIntent: auto`
+  lets the server steer/queue mid-run). Until then the TUI is in local draft mode (picker done, nothing on the
   server). `subscribeThread` starts only once the thread exists.
 - **Subscriptions**: `orchestration.subscribeShell` stays open for the whole process lifetime —
-  it is the **only** source of the pending-approval / pending-user-input flags (they exist in
-  shell summaries, not thread detail) and feeds the `blocked` status. `orchestration.subscribeThread`
+  its thread summaries carry `pendingRuntimeRequest` (→ `blocked`), `activityRunStatus` and
+  `activityRunStartedAt` (→ running + timer) and `lastError`. `orchestration.subscribeThread`
   renders the open thread (snapshot + events, `afterSequence` resume).
-- **Streaming**: assistant output arrives as repeated `thread.message-sent` events sharing one
-  `messageId`; `streaming: true` payloads are appended deltas, `false` replaces. The pure reducer
-  `packages/client-runtime/src/state/threadReducer.ts` (`applyThreadDetailEvent`) handles this and
-  is reused verbatim.
+- **Timeline**: the thread stream is a projection snapshot plus domain events, folded by the
+  vendored `orchestrationV2Projection.ts`. Transcript rows are `turnItems` (user/assistant
+  messages, `command_execution`, `file_change`, `dynamic_tool`, …) upserted whole by item id, so
+  assistant text always replaces. Context usage comes from `providerTurns[].tokenUsage`.
 - **Reconnect policy**: reuse upstream's cursor discipline — track `lastSequence`, dedupe on
   overlap, accept replacement snapshots when the server declares the cursor stale, resubscribe on
   reconnect. Command dispatch **reuses the same `commandId` on retry**: the server keeps durable
@@ -106,7 +109,7 @@ Facts verified against the t3code repo (`../t3code`) on 2026-08-15, corrected af
   bearer → `POST /api/auth/websocket-ticket` (tickets live ~5 min) → `ws://host/ws?wsTicket=…`.
   Bearer expiry (30 days) surfaces on reconnect, not mid-socket — the error path must
   distinguish **expired credential** ("run `t3t login`") from **server unreachable**.
-- **Project auto-creation**: `project.create` needs id/title/workspaceRoot/timestamp
+- **Project auto-creation**: `project.create` (via the `projects.mutate` RPC) needs id/title/workspaceRoot
   (`defaultModelSelection` optional, scripts not accepted at create). Workspace roots are
   normalized and duplicates rejected server-side — on "already exists", refresh the shell and
   reuse the winner's project instead of failing (two panes may race at startup).
@@ -123,7 +126,7 @@ the monorepo's architecture for no benefit to a single-server local client):
 - orchestration schemas + their direct contract dependencies (not the all-method `rpc.ts`, which
   imports terminal/preview/git/review/settings/assets schemas),
 - a **TUI-owned small RPC group** declaring only the ~8 methods we call,
-- `threadReducer`,
+- `orchestrationV2Projection` + `shellReducer` (and the `shared/orchestrationV2Timeline` helper),
 - a plain ticket-fetch helper for the auth handshake.
 
 Mechanics: `vendor/t3code/` holds the copied sources with attribution; `vendor/t3code/sync.ts`
@@ -146,7 +149,7 @@ internals** (`patches/effect@*.patch`) — the flake/package.json carries both.
 - **Thread title**: reported to herdr via `pane.report_metadata` (see herdr section); OSC 0/2 is
   emitted too for plain terminals/tmux, but it does **not** drive herdr pane borders.
 - **Prompt**: pi-tui `Editor` (multiline, paste handling, path autocomplete).
-- **Keys**: `Esc` interrupts the running turn (`thread.turn.interrupt`); `Ctrl+C` clears the
+- **Keys**: `Esc` interrupts the running run (`run.interrupt`); `Ctrl+C` clears the
   prompt; double `Ctrl+C` quits.
 - **Quit = pure detach.** Closing the TUI closes the WebSocket and nothing else — the agent
   keeps working server-side (herdr philosophy). On exit with an active turn, print
@@ -159,18 +162,30 @@ internals** (`patches/effect@*.patch`) — the flake/package.json carries both.
 
 ## herdr integration (v1)
 
-herdr has no t3code integration today — this is the first bridge. Verified against herdr's
-source (2026-08-15):
+herdr has no t3code integration today — this is the first bridge. Target is the user's own fork,
+**`https://github.com/JacobDeuchert/herdr`**, pinned at `51b7064e` (`master`, 2026-08-16); that
+fork's `master` is identical to upstream `herdrdev/herdr` master, the only fork-local work being
+`fork/copy-mode` (colemak copy-mode remap), which does not touch the socket API. Re-verified
+against that commit (2026-08-16):
 
-- **State reporting**: `pane.report_agent` on the socket API officially accepts third-party
-  reports — arbitrary normalized agent label + `working | blocked | idle`
-  (`src/api/schema/panes.rs`, socket-api docs). herdr injects `HERDR_SOCKET_PATH` and
-  `HERDR_PANE_ID` into managed processes; when absent, reporting is a no-op. The TUI maps t3code
-  session state → working/blocked/idle with perfect knowledge, no screen-scraping.
+- **Transport**: newline-delimited JSON requests `{id, method, params}` over herdr's local socket
+  (unix socket path from `HERDR_SOCKET_PATH`). herdr injects `HERDR_SOCKET_PATH`, `HERDR_ENV=1`,
+  `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID` into managed processes; when absent,
+  reporting is a no-op.
+- **State reporting**: `pane.report_agent` officially accepts third-party reports —
+  `{pane_id, source, agent, state, message?}` with `state ∈ idle | working | blocked | unknown`
+  (`src/api/schema/panes.rs:368`, `src/api/schema/common.rs:142`). The `agent` field is a free
+  `String`: `normalize_reported_agent_label` (`src/app/api_helpers.rs:194`) maps known labels to
+  herdr's canonical ones and otherwise passes the trimmed string through — so `agent: "t3code"`
+  with `source: "custom:t3code-tui"` is accepted. The TUI maps t3code session state →
+  working/blocked/idle with perfect knowledge, no screen-scraping.
 - **Title**: `pane.report_metadata` with `title` puts the thread title on the pane border
-  (borders use `border_label`, not the OSC terminal title).
-- ~~Detection-manifest fallback~~ — dropped: herdr's agent set is a closed Rust enum; a manifest
-  cannot add a new agent kind. Not needed given the socket API above.
+  (borders use `border_label`, not the OSC terminal title). Same call also carries
+  `display_agent`, per-state `state_labels`, and `tokens` (patch map, `null` clears; ≤16 keys per
+  report, ≤32 per pane) if we want richer sidebar rows later.
+- ~~Detection-manifest fallback~~ — dropped: not needed given the socket API above (and herdr's
+  *built-in* detection set is a closed Rust enum, so a manifest could not add a new agent kind —
+  but reported labels are free-form, which is all we need).
 - Later: a herdr **plugin** for t3code session management (spawn/manage threads from herdr).
 
 ## Configuration

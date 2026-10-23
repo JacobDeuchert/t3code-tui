@@ -1,8 +1,10 @@
 import path from "node:path";
+import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationProjectShell,
-  OrchestrationThreadShell,
-} from "../../vendor/t3code/contracts/orchestration.js";
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ThreadShell,
+} from "../../vendor/t3code/contracts/index.js";
 import type { TuiServerConfig } from "./rpc.js";
 import type { ModelChoice, ThreadState } from "./types.js";
 
@@ -64,19 +66,77 @@ function modelLabel(config: TuiServerConfig, instanceId: string, slug: string): 
   return `${provider?.displayName ?? instanceId} / ${model?.name ?? slug}`;
 }
 
+type ThreadStateInput = Pick<
+  OrchestrationV2ThreadShell,
+  | "status"
+  | "activityRunStatus"
+  | "activityRunStartedAt"
+  | "latestRunStartedAt"
+  | "latestRunRequestedAt"
+  | "pendingRuntimeRequest"
+  | "pendingBackgroundTasks"
+  | "lastError"
+>;
+
+/** Mirrors upstream's agent-awareness phases (shared/agentAwareness.ts). */
 export function deriveThreadState(
-  thread: OrchestrationThreadShell,
+  thread: ThreadStateInput,
 ): { readonly state: ThreadState; readonly detail?: string; readonly runningSince?: string } {
-  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return { state: "blocked" };
-  if (thread.session?.status === "error") {
-    return thread.session.lastError
-      ? { state: "error", detail: thread.session.lastError }
-      : { state: "error" };
+  if (thread.pendingRuntimeRequest && thread.pendingRuntimeRequest.kind !== "auth_refresh") {
+    return { state: "blocked" };
   }
-  if (thread.session?.status === "running" || thread.latestTurn?.state === "running") {
-    const runningSince = thread.latestTurn?.startedAt ?? thread.latestTurn?.requestedAt;
-    return runningSince ? { state: "running", runningSince } : { state: "running" };
+  const running = () => {
+    const since =
+      thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt;
+    return since
+      ? { state: "running" as const, runningSince: DateTime.formatIso(since) }
+      : { state: "running" as const };
+  };
+  switch (thread.activityRunStatus ?? thread.status) {
+    case "preparing":
+    case "starting":
+    case "running":
+    case "waiting":
+      return running();
+    case "completed":
+      // Subagents/monitors wake the agent again; a dev server left running does not.
+      return backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+        ? running()
+        : { state: "ready" };
+    case "failed":
+      return thread.lastError ? { state: "error", detail: thread.lastError } : { state: "error" };
+    default:
+      return { state: "ready" };
   }
-  if (thread.latestTurn?.state === "error") return { state: "error" };
-  return { state: "ready" };
+}
+
+function backgroundWorkHoldsCompletion(
+  tasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind">>,
+): boolean {
+  return tasks.some((task) => task.kind !== "command");
+}
+
+type LatestThreadInput = Pick<
+  OrchestrationV2ThreadShell,
+  "id" | "projectId" | "archivedAt" | "deletedAt" | "latestUserMessageAt" | "updatedAt"
+>;
+
+/** Upstream threadSort "updated_at" rule: latest user message, else updatedAt/createdAt. */
+export function latestThreadForProject<T extends LatestThreadInput>(
+  threads: readonly T[],
+  projectId: string,
+): T | undefined {
+  let latest: T | undefined;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  for (const thread of threads) {
+    if (thread.projectId !== projectId || thread.archivedAt !== null || thread.deletedAt !== null) {
+      continue;
+    }
+    const ms = DateTime.toEpochMillis(thread.latestUserMessageAt ?? thread.updatedAt);
+    if (latest === undefined || ms > latestMs || (ms === latestMs && thread.id > latest.id)) {
+      latest = thread;
+      latestMs = ms;
+    }
+  }
+  return latest;
 }

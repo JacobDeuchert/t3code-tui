@@ -1,336 +1,204 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { OrchestrationThreadActivity } from "../../vendor/t3code/contracts/index.js";
-import { activityToWorkLogLine } from "./worklog.js";
+import type { OrchestrationV2TurnItem } from "../../vendor/t3code/contracts/index.js";
+import { turnItemToWorkLogLine } from "./worklog.js";
 
-function activity(
-  overrides: Partial<OrchestrationThreadActivity> & Pick<OrchestrationThreadActivity, "kind" | "summary">,
-): OrchestrationThreadActivity {
+type ItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<OrchestrationV2TurnItem, { type: T }>;
+
+function item<T extends OrchestrationV2TurnItem["type"]>(
+  type: T,
+  // Loose on purpose: fixtures skip branded-id ceremony.
+  fields: { [K in keyof Omit<ItemOf<T>, "type">]?: unknown },
+): OrchestrationV2TurnItem {
   return {
-    id: "activity-id",
-    tone: "tool",
-    payload: {},
-    turnId: null,
-    createdAt: "2026-08-15T00:00:00.000Z",
-    ...overrides,
-  } as OrchestrationThreadActivity;
+    id: "item-1",
+    threadId: "thread-1",
+    runId: "run-1",
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: null,
+    type,
+    ...fields,
+  } as unknown as OrchestrationV2TurnItem;
 }
 
-test("command lifecycle shares a tool-call key and evolves in place", () => {
-  const started = activityToWorkLogLine(activity({
-    kind: "tool.started",
-    summary: "Command run started",
-    payload: { title: "Command run", data: { toolCallId: "call-1" } },
-  }));
-  const updated = activityToWorkLogLine(activity({
-    kind: "tool.updated",
-    summary: "Command run",
-    payload: {
-      title: "Command run",
-      itemType: "command_execution",
-      status: "inProgress",
-      data: { toolCallId: "call-1", item: { command: ["pnpm", "test"] } },
-    },
-  }));
-  const completed = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "Command run completed",
-    payload: {
-      title: "Command run",
-      itemType: "command_execution",
-      status: "completed",
-      data: { toolCallId: "call-1", item: { result: { command: "pnpm test" } } },
-    },
-  }));
-
-  assert.equal(started?.key, "call-1");
-  assert.equal(updated?.key, "call-1");
-  assert.equal(completed?.key, "call-1");
-  assert.equal(started?.line, "Command run …");
-  assert.equal(updated?.line, "Command run · pnpm test …");
-  assert.equal(completed?.line, "Command run · pnpm test");
+test("command execution is keyed by item id and evolves in place", () => {
+  const running = turnItemToWorkLogLine(item("command_execution", { status: "running", input: "pnpm test" }));
+  const done = turnItemToWorkLogLine(item("command_execution", { input: "pnpm test", exitCode: 0 }));
+  assert.equal(running?.key, "item-1");
+  assert.equal(done?.key, "item-1");
+  assert.equal(running?.line, "Bash · pnpm test …");
+  assert.equal(done?.line, "Bash · pnpm test");
 });
 
-test("file changes show up to three recursively extracted paths", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      data: {
-        item: {
-          changes: [
-            { path: "src/net/session.ts" },
-            { filePath: "src/net/worklog.ts" },
-            { filename: "src/net/worklog.test.ts" },
-            { newPath: "README.md" },
-          ],
-        },
-      },
-    },
-  }));
+test("workspace preparation is not a work-log line", () => {
+  assert.equal(turnItemToWorkLogLine(item("command_execution", { input: "Preparing workspace" })), null);
+});
 
-  assert.equal(
-    result?.line,
-    "File change · src/net/session.ts, src/net/worklog.ts, src/net/worklog.test.ts, +1 more",
+test("shell wrappers are unwrapped from commands", () => {
+  const result = turnItemToWorkLogLine(item("command_execution", { input: "/bin/zsh -lc 'ls -la'" }));
+  assert.equal(result?.line, "Bash · ls -la");
+});
+
+test("failed commands include an explicit marker", () => {
+  const byExit = turnItemToWorkLogLine(item("command_execution", { input: "pnpm test", exitCode: 1 }));
+  const byStatus = turnItemToWorkLogLine(
+    item("command_execution", { status: "interrupted", input: "pnpm test" }),
   );
-});
-
-test("info bookkeeping and task starts are skipped", () => {
-  assert.equal(activityToWorkLogLine(activity({
-    kind: "checkpoint.captured",
-    summary: "Checkpoint captured",
-    tone: "info",
-  })), null);
-  assert.equal(activityToWorkLogLine(activity({
-    kind: "task.started",
-    summary: "Task started",
-    tone: "tool",
-  })), null);
-});
-
-test("approval request and resolution share requestId and use approval tone", () => {
-  const requested = activityToWorkLogLine(activity({
-    kind: "approval.requested",
-    summary: "Command approval requested",
-    tone: "approval",
-    payload: { requestId: "request-1", detail: "pnpm test" },
-  }));
-  const resolved = activityToWorkLogLine(activity({
-    kind: "approval.resolved",
-    summary: "Approval resolved",
-    tone: "info",
-    payload: { requestId: "request-1" },
-  }));
-
-  assert.equal(requested?.key, "request-1");
-  assert.equal(resolved?.key, "request-1");
-  assert.equal(requested?.tone, "approval");
-  assert.equal(resolved?.tone, "approval");
-});
-
-test("failed commands include an explicit lifecycle marker", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.updated",
-    summary: "Command run",
-    payload: {
-      itemType: "command_execution",
-      status: "failed",
-      data: { toolCallId: "failed-call", command: "pnpm test" },
-    },
-  }));
-
-  assert.equal(result?.line, "Command run ✗ pnpm test (failed)");
-  assert.equal(result?.tone, "tool");
+  assert.equal(byExit?.line, "Bash ✗ pnpm test (failed)");
+  assert.equal(byStatus?.line, "Bash ✗ pnpm test (interrupted)");
+  assert.equal(byExit?.tone, "tool");
 });
 
 test("output is flattened and capped at 120 characters", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "Read",
-    payload: { detail: `src/very/long/path\n${"x".repeat(180)}` },
-  }));
-
+  const result = turnItemToWorkLogLine(
+    item("command_execution", { input: `echo ${"x".repeat(80)}\n${"y".repeat(80)}` }),
+  );
   assert.equal(result?.line.includes("\n"), false);
   assert.equal(result?.line.length, 120);
   assert.equal(result?.line.endsWith("…"), true);
 });
 
-test("empty structured args on a started tool render only its tool name", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.started",
-    summary: "Command run started",
-    payload: { itemType: "command_execution", detail: "Bash: {}" },
-  }));
-
-  assert.equal(result?.line, "Bash …");
+test("dynamic tools render the tool name and its structured argument", () => {
+  const read = turnItemToWorkLogLine(
+    item("dynamic_tool", {
+      toolName: "Read",
+      title: `Read ${process.cwd()}/src/net/session.ts`,
+      input: { file_path: `${process.cwd()}/src/net/session.ts` },
+    }),
+  );
+  const grep = turnItemToWorkLogLine(
+    item("dynamic_tool", { toolName: "Grep", input: { pattern: "turnItem", path: "src/net" } }),
+  );
+  const custom = turnItemToWorkLogLine(
+    item("dynamic_tool", { toolName: "CustomTool", input: { count: 3, label: "human-readable" } }),
+  );
+  assert.equal(read?.line, "Read · src/net/session.ts");
+  assert.equal(grep?.line, "Grep · turnItem · src/net");
+  assert.equal(custom?.line, "CustomTool · human-readable");
 });
 
-test("truncated structured args never expose partial JSON", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.updated",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      status: "inProgress",
-      detail: 'Write: {"file_path":"test/tictactoe.js","content":"partial',
-    },
-  }));
-
-  assert.equal(result?.line, "Write …");
-  assert.equal(result?.line.includes("{"), false);
+test("skill titles win over the raw tool name; ExitPlanMode is hidden", () => {
+  const skill = turnItemToWorkLogLine(
+    item("dynamic_tool", { toolName: "Skill", title: "Skill: commit", input: { skill: "commit" } }),
+  );
+  assert.equal(skill?.line, "Skill: commit · commit");
+  assert.equal(turnItemToWorkLogLine(item("dynamic_tool", { toolName: "ExitPlanMode", input: {} })), null);
 });
 
-test("Write renders file_path beneath cwd as a relative path", () => {
-  const filePath = `${process.cwd()}/test/tictactoe.js`;
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "File change",
-    payload: { itemType: "file_change", detail: `Write: ${JSON.stringify({ file_path: filePath })}` },
-  }));
-
-  assert.equal(result?.line, "Write · test/tictactoe.js");
-});
-
-test("Grep renders its pattern and path", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "Search",
-    payload: { detail: 'Grep: {"pattern":"activityToWorkLogLine","path":"src/net"}' },
-  }));
-
-  assert.equal(result?.line, "Grep · activityToWorkLogLine · src/net");
-});
-
-test("structured args fall back to the first string-valued property", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "Tool call",
-    payload: { detail: 'CustomTool: {"count":2,"target":"human-readable"}' },
-  }));
-
-  assert.equal(result?.line, "CustomTool · human-readable");
-});
-
-test("plain command detail remains unchanged", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "Command run",
-    payload: { itemType: "command_execution", detail: "Bash: ls -la" },
-  }));
-
-  assert.equal(result?.line, "Command run · Bash: ls -la");
-});
-
-test("Write emits a capped added-lines body and uses the complete input path", () => {
-  const content = ["\tline 1  ", ...Array.from({ length: 13 }, (_, index) => `line ${index + 2}`)].join("\n");
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      status: "completed",
-      detail: "Write: {}",
-      data: {
-        toolName: "Write",
-        input: { file_path: `${process.cwd()}/test/write.ts`, content },
-        result: {},
-      },
-    },
-  }));
-
-  assert.equal(result?.line, "Write · test/write.ts");
-  assert.deepEqual(result?.body, [
-    "+  line 1",
-    ...Array.from({ length: 11 }, (_, index) => `+line ${index + 2}`),
-    "… +2 more lines",
-  ]);
-});
-
-test("Edit trims identical leading and trailing lines from its body", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      status: "completed",
-      detail: "Edit: {}",
-      data: {
-        toolName: "Edit",
-        input: {
-          file_path: `${process.cwd()}/src/net/worklog.ts`,
-          old_string: "shared first\nold one\n\told two  \nshared last",
-          new_string: "shared first\nnew one\n\tnew two  \nshared last",
-        },
-      },
-    },
-  }));
-
+test("Claude edits render a trimmed -/+ body from the structured result", () => {
+  const result = turnItemToWorkLogLine(
+    item("file_change", {
+      fileName: `${process.cwd()}/src/a.ts`,
+      diffStr: JSON.stringify({
+        filePath: `${process.cwd()}/src/a.ts`,
+        oldString: "same\nold one\n  old two\nsame end",
+        newString: "same\nnew one\n  new two\nsame end",
+      }),
+    }),
+  );
+  assert.equal(result?.line, "Edit · src/a.ts");
   assert.deepEqual(result?.body, ["-old one", "-  old two", "+new one", "+  new two"]);
 });
 
-test("MultiEdit separates edit blocks and caps the overall body", () => {
-  const edits = Array.from({ length: 3 }, (_, editIndex) => ({
-    old_string: Array.from({ length: 10 }, (_, lineIndex) => `old ${editIndex}-${lineIndex}`).join("\n"),
-    new_string: Array.from({ length: 10 }, (_, lineIndex) => `new ${editIndex}-${lineIndex}`).join("\n"),
-  }));
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      status: "completed",
-      detail: "MultiEdit: {}",
-      data: {
-        toolName: "MultiEdit",
-        input: { file_path: `${process.cwd()}/src/many.ts`, edits },
-      },
-    },
-  }));
+test("Claude writes render as Write with a capped added-lines body", () => {
+  const content = Array.from({ length: 14 }, (_, index) => `line ${index + 1}`).join("\n");
+  const result = turnItemToWorkLogLine(
+    item("file_change", {
+      fileName: "test/write.ts",
+      diffStr: JSON.stringify({ type: "create", filePath: "test/write.ts", content }),
+    }),
+  );
+  assert.equal(result?.line, "Write · test/write.ts");
+  assert.equal(result?.body?.length, 13);
+  assert.equal(result?.body?.[0], "+line 1");
+  assert.equal(result?.body?.at(-1), "… +2 more lines");
+});
 
+test("multi-edit results separate blocks and cap the overall body", () => {
+  const edits = Array.from({ length: 6 }, (_, index) => ({
+    old_string: Array.from({ length: 4 }, (__, line) => `old ${index}.${line}`).join("\n"),
+    new_string: Array.from({ length: 4 }, (__, line) => `new ${index}.${line}`).join("\n"),
+  }));
+  const result = turnItemToWorkLogLine(
+    item("file_change", { fileName: "src/many.ts", diffStr: JSON.stringify({ edits }) }),
+  );
   assert.equal(result?.body?.length, 24);
   assert.equal(result?.body?.includes("···"), true);
-  assert.equal(result?.body?.at(-1), "… +33 more");
+  assert.equal(result?.body?.at(-1), "… +30 more");
+});
+
+test("unified diffs and oldStr/newStr pairs also produce bodies", () => {
+  const diff = turnItemToWorkLogLine(
+    item("file_change", {
+      fileName: "src/b.ts",
+      diffStr: "--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-before\n+after\n",
+    }),
+  );
+  const pair = turnItemToWorkLogLine(
+    item("file_change", { fileName: "src/c.ts", oldStr: "x = 1", newStr: "x = 2" }),
+  );
+  assert.deepEqual(diff?.body, ["-before", "+after"]);
+  assert.deepEqual(pair?.body, ["-x = 1", "+x = 2"]);
 });
 
 test("in-progress file changes do not emit a body", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.updated",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      status: "inProgress",
-      detail: "Write: {}",
-      data: {
-        toolName: "Write",
-        input: { file_path: `${process.cwd()}/test/live.ts`, content: "not final" },
-      },
-    },
-  }));
-
+  const result = turnItemToWorkLogLine(
+    item("file_change", {
+      status: "running",
+      fileName: "test/live.ts",
+      diffStr: JSON.stringify({ type: "create", content: "x" }),
+    }),
+  );
   assert.equal(result?.line, "Write · test/live.ts …");
   assert.equal(result?.body, undefined);
 });
 
-test("file changes without complete data keep their existing one-line fallback", () => {
-  const result = activityToWorkLogLine(activity({
-    kind: "tool.completed",
-    summary: "File change",
-    payload: {
-      itemType: "file_change",
-      status: "completed",
-      detail: 'Write: {"file_path":"test/fallback.ts","content":"hello"}',
-    },
-  }));
-
-  assert.equal(result?.line, "Write · test/fallback.ts");
-  assert.equal(result?.body, undefined);
+test("approvals and questions use the approval tone; errors the error tone", () => {
+  const approval = turnItemToWorkLogLine(
+    item("approval_request", { status: "waiting", requestId: "r1", requestKind: "command", prompt: "rm -rf dist" }),
+  );
+  const question = turnItemToWorkLogLine(
+    item("user_input_request", {
+      status: "waiting",
+      requestId: "r2",
+      questions: [{ id: "q", header: "Pick", question: "Which DB?", options: [] }],
+    }),
+  );
+  const error = turnItemToWorkLogLine(
+    item("error", { failure: { class: "provider_error", message: "rate limited", code: null, retryable: true } }),
+  );
+  assert.equal(approval?.tone, "approval");
+  assert.equal(approval?.line, "Approval needed (command) · rm -rf dist …");
+  assert.equal(question?.tone, "approval");
+  assert.equal(question?.line, "Question · Which DB? …");
+  assert.equal(error?.tone, "error");
+  assert.equal(error?.line, "Error · rate limited");
 });
 
-test("providerItemId keys the lifecycle when tool.started lacks payload.data", () => {
-  const started = activityToWorkLogLine(
-    activity({
-      kind: "tool.started",
-      summary: "Command run started",
-      payload: { title: "Command run", itemType: "command_execution", detail: "Bash: {}" },
+test("todo lists summarize progress", () => {
+  const result = turnItemToWorkLogLine(
+    item("todo_list", {
+      planId: "p1",
+      steps: [
+        { id: "1", text: "a", status: "completed" },
+        { id: "2", text: "b", status: "running" },
+      ],
     }),
-    { providerItemId: "item-9" },
   );
-  const completed = activityToWorkLogLine(
-    activity({
-      kind: "tool.completed",
-      summary: "Command run",
-      payload: {
-        title: "Command run",
-        itemType: "command_execution",
-        status: "completed",
-        detail: "Bash: ls -la",
-        data: { toolCallId: "call-9" },
-      },
-    }),
-    { providerItemId: "item-9" },
-  );
-  assert.ok(started && completed);
-  assert.equal(started.key, completed.key);
-  assert.equal(started.key, "item-9");
+  assert.equal(result?.line, "Todos · 1/2 done");
+});
+
+test("messages, reasoning and bookkeeping items are not work-log lines", () => {
+  for (const type of ["user_message", "assistant_message", "reasoning", "checkpoint", "run_interrupt_request"] as const) {
+    assert.equal(turnItemToWorkLogLine(item(type, {})), null, type);
+  }
 });

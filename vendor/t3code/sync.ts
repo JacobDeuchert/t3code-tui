@@ -19,22 +19,52 @@ type Rewrite = [pattern: RegExp, replacement: string];
 /** Shared: contracts use `./x.ts` extension imports; we emit with tsc, so use `.js`. */
 const tsExtensionImports: Rewrite = [/(from\s+"\.[^"]+)\.ts"/g, '$1.js"'];
 
+/** Package imports become relative imports into the vendored tree. */
+const packageImports = (depth: string): Rewrite[] => [
+  [/from\s+"@t3tools\/contracts"/g, `from "${depth}contracts/index.js"`],
+  [/from\s+"@t3tools\/shared\/([\w-]+)"/g, `from "${depth}shared/$1.js"`],
+];
+
+// Transitive closure of what src/net imports (orchestrationV2 drags in most of these).
+const contracts = [
+  "auth",
+  "baseSchemas",
+  "chatAttachment",
+  "checkpointDiff",
+  "composerContext",
+  "environment",
+  "model",
+  "modelSelection",
+  "orchestrationDispatch",
+  "orchestrationProject",
+  "orchestrationV2",
+  "project",
+  "providerInstance",
+  "providerPolicy",
+  "providerRuntime",
+  "providerUsageLimits",
+  "pullRequest",
+  "sourceControl",
+  "threadPullRequest",
+  "usageLimitSourceId",
+  "vcs",
+];
+
 const files: Array<{ src: string; dest: string; rewrites: Rewrite[] }> = [
-  ...["orchestration", "baseSchemas", "model", "environment", "providerInstance", "auth"].map(
-    (name) => ({
-      src: `packages/contracts/src/${name}.ts`,
-      dest: `contracts/${name}.ts`,
-      rewrites: [tsExtensionImports],
-    }),
-  ),
-  ...["threadReducer", "shellReducer", "threadSort"].map((name) => ({
+  ...contracts.map((name) => ({
+    src: `packages/contracts/src/${name}.ts`,
+    dest: `contracts/${name}.ts`,
+    rewrites: [tsExtensionImports],
+  })),
+  ...["orchestrationV2Timeline"].map((name) => ({
+    src: `packages/shared/src/${name}.ts`,
+    dest: `shared/${name}.ts`,
+    rewrites: [tsExtensionImports, ...packageImports("../")],
+  })),
+  ...["orchestrationV2Projection", "shellReducer"].map((name) => ({
     src: `packages/client-runtime/src/state/${name}.ts`,
     dest: `client-runtime/${name}.ts`,
-    rewrites: [
-      tsExtensionImports,
-      [/from\s+"@t3tools\/contracts\/settings"/g, 'from "./settingsTypes.js"'] as Rewrite,
-      [/from\s+"@t3tools\/contracts"/g, 'from "../contracts/index.js"'] as Rewrite,
-    ],
+    rewrites: [tsExtensionImports, ...packageImports("../")],
   })),
 ];
 
