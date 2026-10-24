@@ -49,7 +49,7 @@
             };
             # 4 is the lowest version pnpm_11 still accepts.
             fetcherVersion = 4;
-            hash = "sha256-rBvpLUagQ7glnLUxfk2MV2bEpOUks4fr+8UHgEOZMN4=";
+            hash = "sha256-lRllZkK8PCRAxf4QlmJoVCnoomtFcXR2lROdd7QB8J8=";
           };
 
           nativeBuildInputs = [
