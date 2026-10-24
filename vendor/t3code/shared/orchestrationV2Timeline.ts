@@ -1,4 +1,4 @@
-// Vendored from t3code ce90eec1ffc2 — packages/shared/src/orchestrationV2Timeline.ts
+// Vendored from t3code 6e79211743 — packages/shared/src/orchestrationV2Timeline.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import type {
@@ -75,7 +75,6 @@ export function isOrchestrationV2TurnItemVisible(input: {
   });
 }
 
-/** Index once when reconciling a whole timeline after run/attempt state changes. */
 export function createOrchestrationV2TurnItemVisibility(input: {
   readonly runs: ReadonlyArray<TimelineRun>;
   readonly attempts: ReadonlyArray<TimelineRunAttempt>;

@@ -1,4 +1,4 @@
-// Vendored from t3code ce90eec1ffc2 — packages/contracts/src/providerPolicy.ts
+// Vendored from t3code 6e79211743 — packages/contracts/src/providerPolicy.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import {
@@ -59,10 +59,14 @@ export const ProviderApprovalDecision = Schema.Literals([
 ]);
 export type ProviderApprovalDecision = typeof ProviderApprovalDecision.Type;
 
+// Why an approval reached the user although the thread runs with full access:
+// the user's own ask rule, or a check the provider enforces even when bypassed.
+export const ProviderApprovalFullAccessOverride = Schema.Literals(["ask_rule", "provider_check"]);
+export type ProviderApprovalFullAccessOverride = typeof ProviderApprovalFullAccessOverride.Type;
+
 export const ProviderApprovalOption = Schema.Struct({
   decision: ProviderApprovalDecision,
   label: TrimmedNonEmptyString,
-  /** Provider-supplied caution shown next to the option, such as a prompt injection warning. */
   warning: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProviderApprovalOption = typeof ProviderApprovalOption.Type;

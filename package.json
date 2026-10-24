@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-tui": "0.84.2",
-    "effect": "4.0.0-rc.115",
+    "effect": "4.0.5",
     "smol-toml": "^1.8.0"
   },
   "devDependencies": {

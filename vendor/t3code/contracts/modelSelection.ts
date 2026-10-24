@@ -1,4 +1,4 @@
-// Vendored from t3code ce90eec1ffc2 — packages/contracts/src/modelSelection.ts
+// Vendored from t3code 6e79211743 — packages/contracts/src/modelSelection.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import * as Effect from "effect/Effect";
@@ -9,13 +9,6 @@ import { TrimmedNonEmptyString } from "./baseSchemas.js";
 import { ProviderOptionSelections } from "./model.js";
 import { ProviderInstanceId } from "./providerInstance.js";
 
-/**
- * Selection of a model on a configured provider instance.
- *
- * `instanceId` is the routing key. The provider driver, credentials,
- * environment, and continuation identity are resolved by the provider
- * instance registry rather than encoded into the selection itself.
- */
 const ModelSelectionWire = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString,
@@ -29,11 +22,6 @@ const ModelSelectionSource = Schema.Struct({
   options: Schema.optional(Schema.Unknown),
 });
 
-/**
- * The decoder still accepts the historical `{ provider, model }` shape while
- * V1 persistence remains readable. Runtime code only receives the canonical
- * instance-based representation.
- */
 export const ModelSelection = ModelSelectionSource.pipe(
   Schema.decodeTo(
     ModelSelectionWire,
