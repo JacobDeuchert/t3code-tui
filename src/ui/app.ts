@@ -312,6 +312,8 @@ export class App {
       const now = Date.now();
       if (this.editor.getText().length > 0) {
         this.editor.setText("");
+        // Consumed input doesn't trigger a render; without this the text stays visible.
+        this.tui.requestRender();
         this.lastCtrlC = now;
         return { consume: true };
       }
