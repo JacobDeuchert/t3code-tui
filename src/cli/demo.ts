@@ -107,6 +107,7 @@ export function runDemo(): void {
       app.setState("ready");
       app.addNote("turn interrupted");
     },
+    onCommand: (name) => app.addNote(`/${name} needs a server — not available in demo mode`),
     onCycleEffort: () => {
       effortIndex = (effortIndex + 1) % DEMO_EFFORTS.length;
       app.setEffort(DEMO_EFFORTS[effortIndex]!);

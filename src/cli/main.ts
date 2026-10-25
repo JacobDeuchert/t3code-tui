@@ -19,10 +19,14 @@ const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
 usage:
   t3t                 start a draft for a new thread in this directory's project
   t3t -c, --continue  resume the most recent thread for this directory
+  t3t -r, --resume    pick one of this directory's threads to attach to
+  t3t -r <thread-id>  attach to a thread by id (or unique prefix), any project
   t3t --instance <id> --model <m> [--label <l>]   pick harness+model explicitly
   t3t --effort <level>  reasoning effort for the next prompt (e.g. low, medium, high)
   t3t --server <url>  server override (default http://localhost:3773, env T3T_SERVER)
   t3t --demo          UI playground without a server
+
+commands: /resume switch to another thread in this folder · /new start a new thread
 
 keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
       Ctrl+C Ctrl+C quit (detach)
@@ -43,6 +47,7 @@ export async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       continue: { type: "boolean", short: "c", default: false },
+      resume: { type: "boolean", short: "r", default: false },
       instance: { type: "string" },
       model: { type: "string" },
       label: { type: "string" },
@@ -58,6 +63,13 @@ export async function main(): Promise<void> {
     return;
   }
 
+  // `-r` takes an optional thread id; parseArgs can't express that, so it is the positional.
+  const resumeThreadId = values.resume ? positionals.shift() : undefined;
+  if (values.resume && values.continue) {
+    console.error(`--resume and --continue are mutually exclusive\n\n${HELP}`);
+    process.exitCode = 1;
+    return;
+  }
   if (positionals.length > 0) {
     console.error(`unknown argument: ${positionals[0]}\n\n${HELP}`);
     process.exitCode = 1;
@@ -116,6 +128,21 @@ export async function main(): Promise<void> {
   // Action ids are just the key strings; the binding carries the rest.
   const panelsByKey = new Map<string, PanelBinding>(panels.map((panel) => [panel.key, panel]));
 
+  const quit = () => {
+    void (async () => {
+      app.stop();
+      // Quit must never hang on a wedged socket teardown.
+      await Promise.race([
+        session?.close(),
+        new Promise((resolve) => setTimeout(resolve, 2000)),
+      ]);
+      if (activeTurn) {
+        console.log("agent still running — `t3t -c` to reattach");
+      }
+      process.exit(0);
+    })();
+  };
+
   const app = new App({
     onSubmit: (text) => {
       app.addUserMessage(text);
@@ -123,6 +150,34 @@ export async function main(): Promise<void> {
     },
     onInterrupt: () => session?.interrupt(),
     onCycleEffort: () => session?.cycleEffort(),
+    onCommand: (name) => {
+      const current = session;
+      if (!current) {
+        app.addNote(`/${name} is available once connected`);
+        return;
+      }
+      switch (name) {
+        case "resume": {
+          const candidates = current.listThreads();
+          if (candidates.length === 0) {
+            app.addNote("no other threads in this folder");
+            return;
+          }
+          void app.pickThread(candidates).then((id) => {
+            if (!id) return;
+            app.resetTranscript();
+            current.switchThread(id);
+          });
+          return;
+        }
+        case "new":
+          app.resetTranscript();
+          current.newThread();
+          app.setTitle("t3code-tui");
+          app.addNote("new thread — your next prompt starts it");
+          return;
+      }
+    },
     onKeyAction: (key) => {
       const panel = panelsByKey.get(key);
       if (!panel) return;
@@ -143,20 +198,7 @@ export async function main(): Promise<void> {
           );
         });
     },
-    onQuit: () => {
-      void (async () => {
-        app.stop();
-        // Quit must never hang on a wedged socket teardown.
-        await Promise.race([
-          session?.close(),
-          new Promise((resolve) => setTimeout(resolve, 2000)),
-        ]);
-        if (activeTurn) {
-          console.log("agent still running — `t3t -c` to reattach");
-        }
-        process.exit(0);
-      })();
-    },
+    onQuit: () => quit(),
   });
 
   app.start();
@@ -169,7 +211,16 @@ export async function main(): Promise<void> {
   const rows: [string, string][] = [
     ["server", serverUrl],
     ["dir", cwd === home || cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd],
-    ["thread", values.continue ? "continue latest" : "new"],
+    [
+      "thread",
+      resumeThreadId !== undefined
+        ? `resume ${resumeThreadId}`
+        : values.resume
+          ? "resume (pick below)"
+          : values.continue
+            ? "continue latest"
+            : "new",
+    ],
   ];
   if (panels.length > 0) {
     if (herdr.available) {
@@ -185,6 +236,7 @@ export async function main(): Promise<void> {
     hints: [
       "Enter send · Esc interrupt · Ctrl+X cycle effort",
       "Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)",
+      "/resume switch thread · /new new thread",
     ],
   });
 
@@ -195,6 +247,18 @@ export async function main(): Promise<void> {
         token,
         cwd: process.cwd(),
         continueThread: values.continue,
+        ...(resumeThreadId !== undefined ? { resumeThreadId } : {}),
+        ...(values.resume && resumeThreadId === undefined
+          ? {
+              // Cancelling the startup picker leaves nothing to attach to: quit.
+              pickThread: async (candidates) => {
+                const id = await app.pickThread(candidates);
+                if (id !== undefined) return id;
+                quit();
+                return new Promise<string>(() => {});
+              },
+            }
+          : {}),
         ...(modelChoice ? { modelChoice } : {}),
         ...(effort ? { effort } : {}),
       },
@@ -222,7 +286,7 @@ export async function main(): Promise<void> {
         },
       },
     );
-    if (!values.continue && !session.hasThread()) {
+    if (!values.continue && !values.resume && !session.hasThread()) {
       app.setState("ready");
     }
   } catch (err) {

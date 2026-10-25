@@ -3,10 +3,12 @@ import test from "node:test";
 import * as DateTime from "effect/DateTime";
 import {
   deriveThreadState,
+  findThreadById,
   latestThreadForProject,
   nextEffort,
   resolveEffort,
   resolveModel,
+  threadsForProject,
   truncateThreadTitle,
   withOption,
 } from "./logic.js";
@@ -93,6 +95,31 @@ test("latestThreadForProject skips archived/deleted threads and other projects",
   ];
   const latest = latestThreadForProject(threads as never[], "p1") as { id: string } | undefined;
   assert.equal(latest?.id, "new");
+});
+
+test("threadsForProject sorts most recent first; findThreadById takes unique prefixes", () => {
+  const at = (iso: string) => DateTime.makeUnsafe(iso);
+  const thread = (id: string, updated: string, overrides: object = {}) => ({
+    id,
+    projectId: "p1",
+    archivedAt: null,
+    deletedAt: null,
+    latestUserMessageAt: null,
+    updatedAt: at(updated),
+    ...overrides,
+  });
+  const threads = [
+    thread("aa11", "2026-10-01T00:00:00.000Z"),
+    thread("aa22", "2026-10-03T00:00:00.000Z"),
+    thread("bb33", "2026-10-02T00:00:00.000Z"),
+    thread("cc44", "2026-10-04T00:00:00.000Z", { deletedAt: at("2026-10-05T00:00:00.000Z") }),
+  ];
+  const sorted = threadsForProject(threads as never[], "p1") as { id: string }[];
+  assert.deepEqual(sorted.map((item) => item.id), ["aa22", "bb33", "aa11"]);
+  assert.equal(findThreadById(threads, "bb").id, "bb33");
+  assert.equal(findThreadById(threads, "aa11").id, "aa11");
+  assert.throws(() => findThreadById(threads, "aa"), /ambiguous/);
+  assert.throws(() => findThreadById(threads, "cc44"), /no thread/);
 });
 
 test("resolveEffort: override, then stated, then default; skips prompt-injected choices", () => {

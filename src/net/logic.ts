@@ -122,23 +122,47 @@ type LatestThreadInput = Pick<
 >;
 
 /** Upstream threadSort "updated_at" rule: latest user message, else updatedAt/createdAt. */
+export function threadActivityMs(thread: LatestThreadInput): number {
+  return DateTime.toEpochMillis(thread.latestUserMessageAt ?? thread.updatedAt);
+}
+
+/** Live (not archived/deleted) threads of a project, most recently active first. */
+export function threadsForProject<T extends LatestThreadInput>(
+  threads: readonly T[],
+  projectId: string,
+): T[] {
+  return threads
+    .filter(
+      (thread) =>
+        thread.projectId === projectId && thread.archivedAt === null && thread.deletedAt === null,
+    )
+    .map((thread) => ({ thread, ms: threadActivityMs(thread) }))
+    .sort((a, b) => b.ms - a.ms || (a.thread.id < b.thread.id ? 1 : a.thread.id > b.thread.id ? -1 : 0))
+    .map(({ thread }) => thread);
+}
+
 export function latestThreadForProject<T extends LatestThreadInput>(
   threads: readonly T[],
   projectId: string,
 ): T | undefined {
-  let latest: T | undefined;
-  let latestMs = Number.NEGATIVE_INFINITY;
-  for (const thread of threads) {
-    if (thread.projectId !== projectId || thread.archivedAt !== null || thread.deletedAt !== null) {
-      continue;
-    }
-    const ms = DateTime.toEpochMillis(thread.latestUserMessageAt ?? thread.updatedAt);
-    if (latest === undefined || ms > latestMs || (ms === latestMs && thread.id > latest.id)) {
-      latest = thread;
-      latestMs = ms;
-    }
-  }
-  return latest;
+  return threadsForProject(threads, projectId)[0];
+}
+
+/**
+ * Thread by full id or unique id prefix (as copied from the web UI URL).
+ * Deleted threads never match; archived ones do, since the id is explicit.
+ */
+export function findThreadById<T extends { readonly id: string; readonly deletedAt: unknown }>(
+  threads: readonly T[],
+  idOrPrefix: string,
+): T {
+  const live = threads.filter((thread) => thread.deletedAt === null);
+  const exact = live.find((thread) => thread.id === idOrPrefix);
+  if (exact) return exact;
+  const matches = live.filter((thread) => thread.id.startsWith(idOrPrefix));
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length === 0) throw new Error(`no thread with id ${idOrPrefix}`);
+  throw new Error(`thread id prefix ${idOrPrefix} is ambiguous (${matches.length} threads)`);
 }
 
 /** Upstream's reasoning select ids (client-runtime modelTraits REASONING_SELECT_DESCRIPTOR_IDS). */

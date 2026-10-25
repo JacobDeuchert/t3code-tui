@@ -1,4 +1,5 @@
 import {
+  type Component,
   Editor,
   isKeyRelease,
   type KeyId,
@@ -11,7 +12,9 @@ import {
 import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
 import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
-import type { ActivityGroup } from "../net/types.js";
+import type { ActivityGroup, ThreadCandidate } from "../net/types.js";
+import { ThreadPicker } from "./threadPicker.js";
+import { parseSlashCommand, SlashCommandProvider, type SlashCommandName } from "./commands.js";
 
 export type SessionState =
   | "connecting"
@@ -25,6 +28,8 @@ export interface AppHandlers {
   onSubmit: (text: string) => void;
   onInterrupt: () => void;
   onCycleEffort: () => void;
+  /** A submitted prompt that was exactly a known slash command. */
+  onCommand: (name: SlashCommandName) => void;
   onQuit: () => void;
   /** Fired for a key registered via `bindKey`; the id is caller-defined. */
   onKeyAction?: (id: string) => void;
@@ -72,6 +77,8 @@ export class App {
   private tui: TuiMainScreen;
   private statusLine = new Text("");
   private editor: Editor;
+  /** What sits above the status line: the prompt editor, or the resume picker. */
+  private input: Component;
   private modelLabel = "";
   /** Undefined until known; null when the model has no effort setting. */
   private effort: string | null | undefined;
@@ -99,9 +106,13 @@ export class App {
       if (trimmed.length === 0) return;
       this.editor.setText("");
       this.editor.addToHistory(trimmed);
-      handlers.onSubmit(trimmed);
+      const command = parseSlashCommand(trimmed);
+      if (command) handlers.onCommand(command);
+      else handlers.onSubmit(trimmed);
     };
+    this.editor.setAutocompleteProvider(new SlashCommandProvider());
 
+    this.input = this.editor;
     this.tui.addChild(this.editor);
     this.tui.addChild(this.statusLine);
     this.tui.setFocus(this.editor);
@@ -231,6 +242,39 @@ export class App {
     }
   }
 
+  /**
+   * Show the resume picker in place of the prompt until a thread is chosen.
+   * Resolves undefined on cancel, with the prompt back in place.
+   */
+  pickThread(candidates: readonly ThreadCandidate[]): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      const done = (id: string | undefined) => {
+        this.swapInput(this.editor);
+        resolve(id);
+      };
+      this.swapInput(new ThreadPicker(candidates, done, () => done(undefined)));
+    });
+  }
+
+  /**
+   * Drop the whole transcript before showing another thread. The forced full
+   * render clears the screen and scrollback, so the old thread doesn't linger.
+   */
+  resetTranscript(): void {
+    this.tui.clear();
+    this.assistant.clear();
+    this.activities.clear();
+    this.groups.clear();
+    this.openGroup = undefined;
+    this.lastBlock = undefined;
+    this.contextWindow = undefined;
+    this.tui.addChild(this.input);
+    this.tui.addChild(this.statusLine);
+    this.tui.setFocus(this.input);
+    this.renderStatus();
+    this.tui.requestRender(true);
+  }
+
   /** Start screen: a one-time box at the top of the transcript. */
   showWelcome(info: WelcomeInfo): void {
     this.addBlock(new Welcome(info));
@@ -258,13 +302,23 @@ export class App {
   }
 
   private addBlock(component: Parameters<TuiMainScreen["addChild"]>[0]): void {
-    // Keep order: transcript blocks precede editor + status line.
-    this.tui.removeChild(this.editor);
+    // Keep order: transcript blocks precede the input (editor/picker) + status line.
+    this.tui.removeChild(this.input);
     this.tui.removeChild(this.statusLine);
     this.tui.addChild(component);
     this.lastBlock = component;
-    this.tui.addChild(this.editor);
+    this.tui.addChild(this.input);
     this.tui.addChild(this.statusLine);
+    this.tui.requestRender();
+  }
+
+  private swapInput(next: Component): void {
+    this.tui.removeChild(this.input);
+    this.tui.removeChild(this.statusLine);
+    this.input = next;
+    this.tui.addChild(next);
+    this.tui.addChild(this.statusLine);
+    this.tui.setFocus(next);
     this.tui.requestRender();
   }
 

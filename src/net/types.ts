@@ -73,6 +73,17 @@ export interface ModelChoice {
   label: string;
 }
 
+/** One row of the resume picker. */
+export interface ThreadCandidate {
+  id: string;
+  title: string;
+  /** Epoch ms of the last user activity (upstream threadSort rule). */
+  activeAt: number;
+  state: ThreadState;
+  /** Model label, e.g. "Claude / Opus 5". */
+  model: string;
+}
+
 export interface ConnectOptions {
   serverUrl: string;
   token: string;
@@ -80,6 +91,13 @@ export interface ConnectOptions {
   cwd: string;
   /** Resume the most recent thread for this directory instead of drafting a new one. */
   continueThread: boolean;
+  /** Attach to this thread (full id or unique prefix); any project. */
+  resumeThreadId?: string;
+  /**
+   * Let the user choose among this directory's threads (most recent first).
+   * Resolves with the chosen id; the caller handles cancel (e.g. by quitting).
+   */
+  pickThread?: (candidates: readonly ThreadCandidate[]) => Promise<string>;
   /** Required for new threads (prototype: no picker; from flags/config). */
   modelChoice?: ModelChoice;
   /** Initial reasoning effort (e.g. "high") for the next prompt; ignored if the model lacks one. */
@@ -91,6 +109,12 @@ export interface ConnectOptions {
 export interface Session {
   /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread). */
   sendPrompt: (text: string) => void;
+  /** Other live threads of this session's project, most recent first. */
+  listThreads: () => ThreadCandidate[];
+  /** Detach from the current thread (it keeps running) and attach to another. */
+  switchThread: (id: string) => void;
+  /** Detach and start a draft; the next prompt creates a new thread. */
+  newThread: () => void;
   /** Advance the reasoning effort for the next prompt (wraps around). */
   cycleEffort: () => void;
   /** Interrupt the running turn. */

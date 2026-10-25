@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -20,6 +21,7 @@ import {
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadProjection,
@@ -35,12 +37,14 @@ import {
 import {
   deriveThreadState,
   findProjectForWorkspace,
-  latestThreadForProject,
+  findThreadById,
   modelLabel,
   nextEffort,
   normalizeWorkspacePath,
   resolveEffort,
   resolveModel,
+  threadActivityMs,
+  threadsForProject,
   truncateThreadTitle,
   withOption,
   type SelectionInput,
@@ -245,6 +249,28 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onState(derived.state, derived.detail, derived.runningSince);
   };
 
+  /** Forget everything about the current thread (before switching or drafting). */
+  const resetThreadState = () => {
+    activeThreadFiber?.interruptUnsafe();
+    activeThreadFiber = undefined;
+    projection = undefined;
+    threadSequence = undefined;
+    ownMessageIds.clear();
+    renderedUserMessages.clear();
+    lastStateKey = undefined;
+    lastTitle = undefined;
+    lastModelKey = undefined;
+    effortOverride = undefined;
+  };
+
+  const toCandidate = (thread: OrchestrationV2ThreadShell, serverConfig: TuiServerConfig) => ({
+    id: thread.id,
+    title: thread.title,
+    activeAt: threadActivityMs(thread),
+    state: deriveThreadState(thread).state,
+    model: modelLabel(serverConfig, thread.modelSelection.instanceId, thread.modelSelection.model),
+  });
+
   const emitTitle = (title: string) => {
     if (title === lastTitle) return;
     lastTitle = title;
@@ -392,10 +418,18 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           threadSequence === undefined ? { threadId: id } : { threadId: id, afterSequence: threadSequence };
         activeThreadFiber = Effect.runFork(
           client["orchestration.subscribeThread"](input).pipe(
-            Stream.runForEach((item) => Effect.sync(() => handleThreadItem(item))),
-            Effect.onError(() =>
+            // A switched-away stream may still deliver a few items before it stops.
+            Stream.runForEach((item) =>
               Effect.sync(() => {
-                if (generation === attemptGeneration) controller.abort();
+                if (threadId === id) handleThreadItem(item);
+              }),
+            ),
+            // Interrupts are ours (thread switch, /new, close), not a dead socket.
+            Effect.onError((cause) =>
+              Effect.sync(() => {
+                if (generation === attemptGeneration && !Cause.hasInterruptsOnly(cause)) {
+                  controller.abort();
+                }
               }),
             ),
           ),
@@ -429,14 +463,34 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
             : "resolved default model: none",
         );
       } else if (!project) {
-        project = yield* Effect.tryPromise({
-          try: () => ensureProject(commands),
-          catch: (error) => error,
-        });
-        if (opts.continueThread && !threadId) {
-          const latest = latestThreadForProject(shellSnapshot?.threads ?? [], project.id);
-          if (!latest) throw new Error("no threads for this project — start one with plain t3t");
-          threadId = latest.id;
+        const threads = shellSnapshot?.threads ?? [];
+        const projects = shellSnapshot?.projects ?? [];
+        if (opts.resumeThreadId !== undefined) {
+          const thread = findThreadById(threads, opts.resumeThreadId);
+          project = projects.find((item) => item.id === thread.projectId);
+          if (!project) throw new Error(`project of thread ${thread.id} not found`);
+          threadId = thread.id;
+        } else if (opts.continueThread || opts.pickThread) {
+          // Resuming never creates a project for the directory.
+          project = findProjectForWorkspace(projects, cwdCandidates);
+          const candidates = project ? threadsForProject(threads, project.id) : [];
+          if (candidates.length === 0) {
+            throw new Error("no threads for this directory — start one with plain t3t");
+          }
+          const pick = opts.pickThread;
+          if (pick) {
+            const serverConfig = config;
+            const rows = candidates.map((thread) => toCandidate(thread, serverConfig));
+            const chosen = yield* Effect.promise(() => pick(rows));
+            threadId = findThreadById(candidates, chosen).id;
+          } else {
+            threadId = candidates[0]!.id;
+          }
+        } else {
+          project = yield* Effect.tryPromise({
+            try: () => ensureProject(commands),
+            catch: (error) => error,
+          });
         }
       }
 
@@ -593,6 +647,28 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           throw error;
         }
       });
+    },
+    listThreads: () => {
+      if (!project || !config) return [];
+      const serverConfig = config;
+      return threadsForProject(shellSnapshot?.threads ?? [], project.id)
+        .filter((thread) => thread.id !== threadId)
+        .map((thread) => toCandidate(thread, serverConfig));
+    },
+    switchThread: (id) => {
+      const thread = findThreadById(shellSnapshot?.threads ?? [], id);
+      resetThreadState();
+      threadId = thread.id;
+      activeSubscribeThread?.(thread.id);
+      emitShellState();
+    },
+    newThread: () => {
+      resetThreadState();
+      threadId = undefined;
+      // A fresh draft starts from the configured effort again (--effort / config).
+      effortOverride = opts.effort;
+      events.onState("ready");
+      emitModel();
     },
     cycleEffort: () => {
       const selection = currentSelection();
