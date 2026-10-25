@@ -1,11 +1,17 @@
 import path from "node:path";
 import type { OrchestrationV2TurnItem } from "../../vendor/t3code/contracts/index.js";
+import type { ActivityGroup } from "./types.js";
 
 export interface WorkLogLine {
   key: string;
   line: string;
   tone: "tool" | "approval" | "error";
   body?: readonly string[];
+  /**
+   * Set on lines that may collapse with neighbours of the same label: the UI
+   * folds consecutive calls into one "label ×n" line showing the latest call.
+   */
+  group?: ActivityGroup;
 }
 
 type RecordValue = Record<string, unknown>;
@@ -234,21 +240,28 @@ function compose(
   item: OrchestrationV2TurnItem,
   label: string,
   detail: string | null,
-  options: { failed?: boolean; tone?: WorkLogLine["tone"]; body?: readonly string[] | undefined } = {},
+  options: {
+    failed?: boolean;
+    tone?: WorkLogLine["tone"];
+    body?: readonly string[] | undefined;
+    groupable?: boolean;
+  } = {},
 ): WorkLogLine {
   const failed = options.failed === true || FAILED_STATUSES.has(item.status);
-  let line = label;
+  const running = RUNNING_STATUSES.has(item.status);
+  let suffix = "";
   if (failed) {
-    line = `${line} ✗${detail ? ` ${detail}` : ""} (${FAILED_STATUSES.has(item.status) ? item.status : "failed"})`;
+    suffix = ` ✗${detail ? ` ${detail}` : ""} (${FAILED_STATUSES.has(item.status) ? item.status : "failed"})`;
   } else if (detail && inline(detail).toLowerCase() !== label.toLowerCase()) {
-    line = `${line} · ${detail}`;
+    suffix = ` · ${detail}`;
   }
-  if (RUNNING_STATUSES.has(item.status)) line = `${line} …`;
+  if (running) suffix = `${suffix} …`;
   return {
     key: item.id,
-    line: truncate(line),
+    line: truncate(label + suffix),
     tone: options.tone ?? "tool",
     ...(options.body && options.body.length > 0 ? { body: options.body } : {}),
+    ...(options.groupable ? { group: { label, suffix, failed, running } } : {}),
   };
 }
 
@@ -266,7 +279,7 @@ export function turnItemToWorkLogLine(item: OrchestrationV2TurnItem): WorkLogLin
       const command = unwrapShellCommand(inline(item.input));
       const failed =
         item.outputIndicatesFailure === true || (item.exitCode !== undefined && item.exitCode !== 0);
-      return compose(item, "Bash", command || null, { failed });
+      return compose(item, "Bash", command || null, { failed, groupable: true });
     }
     case "file_change": {
       const label = item.title?.trim() || (isFileCreate(item) ? "Write" : "Edit");
@@ -282,14 +295,16 @@ export function turnItemToWorkLogLine(item: OrchestrationV2TurnItem): WorkLogLin
       const argument = input && !Array.isArray(item.input) ? extractStructuredToolArgument(toolName, input) : null;
       // Upstream titles (e.g. "Skill: name") beat the raw tool name when present.
       const label = item.title?.startsWith("Skill:") ? item.title : toolName;
-      return compose(item, label, argument);
+      return compose(item, label, argument, { groupable: true });
     }
     case "file_search": {
       const label = item.title?.trim() || "Search";
-      return compose(item, label, item.pattern ?? null);
+      return compose(item, label, item.pattern ?? null, { groupable: true });
     }
     case "web_search":
-      return compose(item, "WebSearch", item.patterns?.join(", ") ?? item.title ?? null);
+      return compose(item, "WebSearch", item.patterns?.join(", ") ?? item.title ?? null, {
+        groupable: true,
+      });
     case "subagent":
       return compose(item, "Agent", item.progress ?? truncate(item.prompt, 80));
     case "todo_list": {

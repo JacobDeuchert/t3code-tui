@@ -202,3 +202,14 @@ test("messages, reasoning and bookkeeping items are not work-log lines", () => {
     assert.equal(turnItemToWorkLogLine(item(type, {})), null, type);
   }
 });
+
+test("tool calls carry group info; file edits and errors stay standalone", () => {
+  const bash = turnItemToWorkLogLine(item("command_execution", { status: "running", input: "ls" }));
+  assert.deepEqual(bash?.group, { label: "Bash", suffix: " · ls …", failed: false, running: true });
+  const edit = turnItemToWorkLogLine(item("file_change", { fileName: "a.ts", oldStr: "a", newStr: "b" }));
+  assert.equal(edit?.group, undefined);
+  const failure = turnItemToWorkLogLine(
+    item("error", { failure: { message: "boom" } }),
+  );
+  assert.equal(failure?.group, undefined);
+});

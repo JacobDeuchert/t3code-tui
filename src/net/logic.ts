@@ -5,8 +5,8 @@ import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ThreadShell,
 } from "../../vendor/t3code/contracts/index.js";
-import type { TuiServerConfig } from "./rpc.js";
-import type { ModelChoice, ThreadState } from "./types.js";
+import type { TuiOptionDescriptor, TuiServerConfig } from "./rpc.js";
+import type { EffortState, ModelChoice, ThreadState } from "./types.js";
 
 export interface ResolvedModel {
   readonly instanceId: string;
@@ -60,7 +60,7 @@ export function resolveModel(
   };
 }
 
-function modelLabel(config: TuiServerConfig, instanceId: string, slug: string): string {
+export function modelLabel(config: TuiServerConfig, instanceId: string, slug: string): string {
   const provider = config.providers.find((item) => item.instanceId === instanceId);
   const model = provider?.models.find((item) => item.slug === slug);
   return `${provider?.displayName ?? instanceId} / ${model?.name ?? slug}`;
@@ -139,4 +139,84 @@ export function latestThreadForProject<T extends LatestThreadInput>(
     }
   }
   return latest;
+}
+
+/** Upstream's reasoning select ids (client-runtime modelTraits REASONING_SELECT_DESCRIPTOR_IDS). */
+const EFFORT_OPTION_IDS = ["reasoningEffort", "effort", "reasoning", "thinking"];
+
+export interface OptionSelection {
+  readonly id: string;
+  readonly value: string | boolean;
+}
+
+export interface SelectionInput {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<OptionSelection> | undefined;
+}
+
+/** The model's effort-like select descriptor, if it has one. */
+export function effortDescriptor(
+  config: TuiServerConfig,
+  instanceId: string,
+  model: string,
+): TuiOptionDescriptor | undefined {
+  const descriptors = config.providers
+    .find((item) => item.instanceId === instanceId)
+    ?.models.find((item) => item.slug === model)?.capabilities?.optionDescriptors;
+  if (!descriptors) return undefined;
+  for (const id of EFFORT_OPTION_IDS) {
+    const descriptor = descriptors.find((item) => item.id === id && item.type === "select");
+    if (descriptor && effortChoices(descriptor).length > 0) return descriptor;
+  }
+  return undefined;
+}
+
+function effortChoices(descriptor: TuiOptionDescriptor) {
+  const injected = new Set(descriptor.promptInjectedValues ?? []);
+  return (descriptor.options ?? []).filter((choice) => !injected.has(choice.id));
+}
+
+/**
+ * Effective effort for a selection: pending override, else the value stated on
+ * the selection, else the model's current/default choice. Undefined when the
+ * model has no effort setting.
+ */
+export function resolveEffort(
+  config: TuiServerConfig,
+  selection: SelectionInput,
+  override: string | undefined,
+): EffortState | undefined {
+  const descriptor = effortDescriptor(config, selection.instanceId, selection.model);
+  if (!descriptor) return undefined;
+  const choices = effortChoices(descriptor);
+  const known = (value: unknown): string | undefined =>
+    typeof value === "string" && choices.some((choice) => choice.id === value) ? value : undefined;
+  const stated = known(selection.options?.find((option) => option.id === descriptor.id)?.value);
+  const value =
+    known(override) ??
+    stated ??
+    known(descriptor.currentValue) ??
+    choices.find((choice) => choice.isDefault === true)?.id ??
+    choices[0]!.id;
+  const label = choices.find((choice) => choice.id === value)?.label ?? value;
+  return { optionId: descriptor.id, value, label, choices: choices.map((choice) => choice.id), stated };
+}
+
+/** Next choice after `current`, wrapping around. */
+export function nextEffort(effort: EffortState): string {
+  const index = effort.choices.indexOf(effort.value);
+  return effort.choices[(index + 1) % effort.choices.length]!;
+}
+
+/** `options` with `id` set to `value`, preserving the other selections and their order. */
+export function withOption(
+  options: ReadonlyArray<OptionSelection> | undefined,
+  id: string,
+  value: string,
+): OptionSelection[] {
+  const rest = options ?? [];
+  return rest.some((option) => option.id === id)
+    ? rest.map((option) => (option.id === id ? { id, value } : option))
+    : [...rest, { id, value }];
 }

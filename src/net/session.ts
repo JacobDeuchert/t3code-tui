@@ -36,9 +36,14 @@ import {
   deriveThreadState,
   findProjectForWorkspace,
   latestThreadForProject,
+  modelLabel,
+  nextEffort,
   normalizeWorkspacePath,
+  resolveEffort,
   resolveModel,
   truncateThreadTitle,
+  withOption,
+  type SelectionInput,
 } from "./logic.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import type { ConnectOptions, NetEvents, Session } from "./types.js";
@@ -152,6 +157,9 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let generation = 0;
   let lastStateKey: string | undefined;
   let lastTitle: string | undefined;
+  let lastModelKey: string | undefined;
+  /** User-chosen effort not yet stored on the thread; cleared once the server echoes it. */
+  let effortOverride = opts.effort;
   const ownMessageIds = new Set<string>();
   const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
@@ -189,7 +197,44 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   const shellThread = () =>
     threadId === undefined ? undefined : shellSnapshot?.threads.find((item) => item.id === threadId);
 
+  /** Model the next prompt uses: the thread's, or what a draft would launch with. */
+  const currentSelection = (): SelectionInput | undefined => {
+    if (threadId !== undefined) return shellThread()?.modelSelection;
+    // Before the project is known the project default can't be applied yet.
+    if (!config || (!project && !opts.readOnly)) return undefined;
+    const resolved = resolveModel(opts.modelChoice, project?.defaultModelSelection, config);
+    if (!resolved) return undefined;
+    const fromProject = !opts.modelChoice ? project?.defaultModelSelection?.options : undefined;
+    return { instanceId: resolved.instanceId, model: resolved.model, options: fromProject };
+  };
+
+  const currentEffort = (selection: SelectionInput | undefined) =>
+    config && selection ? resolveEffort(config, selection, effortOverride) : undefined;
+
+  const emitModel = () => {
+    const selection = currentSelection();
+    if (!config || !selection) return;
+    const effort = currentEffort(selection);
+    if (effortOverride !== undefined) {
+      if (!effort) {
+        events.onNote(`effort ${effortOverride} ignored — model has no effort setting`);
+        effortOverride = undefined;
+      } else if (effort.value !== effortOverride) {
+        events.onNote(`effort ${effortOverride} not available — choices: ${effort.choices.join(", ")}`);
+        effortOverride = undefined;
+      } else if (threadId !== undefined && effort.stated === effortOverride) {
+        effortOverride = undefined;
+      }
+    }
+    const label = modelLabel(config, selection.instanceId, selection.model);
+    const key = [label, effort?.value].join("\u001f");
+    if (key === lastModelKey) return;
+    lastModelKey = key;
+    events.onModel(label, effort);
+  };
+
   const emitShellState = () => {
+    emitModel();
     const shell = shellThread();
     if (!shell) return;
     const derived = deriveThreadState(shell);
@@ -248,7 +293,13 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       default: {
         const workLogLine = turnItemToWorkLogLine(item);
         if (workLogLine) {
-          events.onActivity(workLogLine.key, workLogLine.line, workLogLine.tone, workLogLine.body);
+          events.onActivity(
+            workLogLine.key,
+            workLogLine.line,
+            workLogLine.tone,
+            workLogLine.body,
+            workLogLine.group,
+          );
         }
       }
     }
@@ -392,6 +443,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       if (threadId) activeSubscribeThread(threadId);
       everConnected = true;
       readyResolve();
+      // Config may have changed across a reconnect (models, effort choices).
+      lastModelKey = undefined;
       emitShellState();
       yield* Fiber.join(shellFiber);
     }).pipe(Effect.scoped, Effect.provide(protocolLayer(url)));
@@ -476,6 +529,12 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
               throw new Error("no model available — pass --instance <id> --model <model>");
             }
             if (selected.automatic) events.onNote(`using model ${selected.label}`);
+            const draft = currentSelection();
+            const effort = currentEffort(draft);
+            const options =
+              effortOverride !== undefined && effort
+                ? withOption(draft?.options, effort.optionId, effort.value)
+                : draft?.options;
             const id = ThreadId.make(randomUUID());
             await commands.launchThread({
               commandId: CommandId.make(randomUUID()),
@@ -487,6 +546,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
               modelSelection: {
                 instanceId: ProviderInstanceId.make(selected.instanceId),
                 model: selected.model,
+                ...(options ? { options } : {}),
               },
               runtimeMode: "full-access",
               interactionMode: "default",
@@ -498,6 +558,16 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
             emitShellState();
             return;
           }
+          // Effort travels per message; the server stores it on the thread.
+          const selection = shellThread()?.modelSelection;
+          const effort = currentEffort(selection);
+          const modelSelection =
+            selection && effort && effortOverride !== undefined && effort.value !== effort.stated
+              ? {
+                  ...selection,
+                  options: withOption(selection.options, effort.optionId, effort.value),
+                }
+              : undefined;
           const serverResolves =
             config.environment?.capabilities?.serverResolvedCommandContext === true;
           await commands.dispatch({
@@ -509,6 +579,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
             messageId,
             text,
             attachments: [],
+            ...(modelSelection ? { modelSelection } : {}),
             // Mid-run prompts: the server steers or queues per provider capability;
             // older servers get an explicit queue so nothing is interrupted.
             ...(serverResolves ? { deliveryIntent: "auto" as const } : {}),
@@ -522,6 +593,17 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           throw error;
         }
       });
+    },
+    cycleEffort: () => {
+      const selection = currentSelection();
+      const effort = currentEffort(selection);
+      if (!config || !selection) return;
+      if (!effort) {
+        events.onNote(`${modelLabel(config, selection.instanceId, selection.model)} has no effort setting`);
+        return;
+      }
+      effortOverride = nextEffort(effort);
+      emitModel();
     },
     interrupt: () => {
       enqueue(async () => {

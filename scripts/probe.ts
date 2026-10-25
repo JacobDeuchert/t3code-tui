@@ -11,6 +11,8 @@ const events: NetEvents = {
   onActivity: () => undefined,
   onTitle: () => undefined,
   onContextWindow: () => undefined,
+  onModel: (label, effort) =>
+    console.log("model:", label, effort ? `effort ${effort.value} [${effort.choices.join(",")}]` : "no effort"),
   onNote: (note) => console.log("note:", note),
   onError: (error) => console.log("error:", error),
 };

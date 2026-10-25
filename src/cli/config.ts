@@ -21,10 +21,11 @@ export const DEFAULT_SERVER = "http://localhost:3773";
  *   instance = "claudeAgent"
  *   model = "claude-opus-5"
  *   label = "Claude / Opus 5"   # optional
+ *   effort = "high"             # optional, reasoning effort for new prompts
  *
  * Precedence for model selection: flags > this > project default > server default.
  */
-export function loadDefaultModel(): ModelChoice | undefined {
+export function loadDefaultModel(): (ModelChoice & { effort?: string }) | undefined {
   let raw: string;
   try {
     raw = readFileSync(CONFIG_PATH, "utf8");
@@ -39,7 +40,8 @@ export function loadDefaultModel(): ModelChoice | undefined {
     const model = typeof entry.model === "string" ? entry.model : undefined;
     if (!instanceId || !model) return undefined;
     const label = typeof entry.label === "string" ? entry.label : `${instanceId} / ${model}`;
-    return { instanceId, model, label };
+    const effort = typeof entry.effort === "string" ? entry.effort : undefined;
+    return { instanceId, model, label, ...(effort ? { effort } : {}) };
   } catch (err) {
     throw new Error(`invalid config at ${CONFIG_PATH}: ${err instanceof Error ? err.message : err}`);
   }

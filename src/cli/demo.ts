@@ -17,6 +17,8 @@ export function greet(name: string): string {
 - Press **Esc** while this is streaming to interrupt the turn.
 `;
 
+const DEMO_COMMANDS = ["git status", "ls src", "rg TODO src", "pnpm typecheck", "pnpm test"];
+
 const CHUNK_SIZE = 5;
 const DELAYS_MS = [30, 45, 60, 80] as const;
 
@@ -31,6 +33,8 @@ export function runDemo(): void {
     }
   };
 
+  const DEMO_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+  let effortIndex = 2;
   const app = new App({
     onSubmit: (text) => {
       stopStreaming();
@@ -69,12 +73,43 @@ export function runDemo(): void {
         timer = setTimeout(streamNext, delay);
       };
 
-      streamNext();
+      // A burst of shell calls first, folded into one "Bash ×n" line.
+      const turn = messageId;
+      let call = 0;
+      const bashNext = (): void => {
+        if (call > 0) {
+          const command = DEMO_COMMANDS[call - 1]!;
+          app.upsertActivity(`${turn}-bash-${call}`, `Bash · ${command}`, "tool", undefined, {
+            label: "Bash",
+            suffix: ` · ${command}`,
+            failed: false,
+            running: false,
+          });
+        }
+        if (call >= DEMO_COMMANDS.length) {
+          timer = setTimeout(streamNext, 200);
+          return;
+        }
+        call += 1;
+        const command = DEMO_COMMANDS[call - 1]!;
+        app.upsertActivity(`${turn}-bash-${call}`, `Bash · ${command} …`, "tool", undefined, {
+          label: "Bash",
+          suffix: ` · ${command} …`,
+          failed: false,
+          running: true,
+        });
+        timer = setTimeout(bashNext, 250);
+      };
+      bashNext();
     },
     onInterrupt: () => {
       stopStreaming();
       app.setState("ready");
       app.addNote("turn interrupted");
+    },
+    onCycleEffort: () => {
+      effortIndex = (effortIndex + 1) % DEMO_EFFORTS.length;
+      app.setEffort(DEMO_EFFORTS[effortIndex]!);
     },
     onQuit: () => {
       stopStreaming();
@@ -86,8 +121,14 @@ export function runDemo(): void {
   app.start();
   app.setTitle("t3code-tui demo");
   app.setModelLabel("demo / fake-model");
+  app.setEffort(DEMO_EFFORTS[effortIndex]!);
   app.setState("ready");
-  app.addNote(
-    "demo mode — no server; Enter sends · Esc interrupts · Ctrl+C clears / double-quit",
-  );
+  app.showWelcome({
+    title: "t3code-tui demo",
+    rows: [["server", "none — replies are canned"]],
+    hints: [
+      "Enter send · Esc interrupt · Ctrl+X cycle effort",
+      "Ctrl+C clear prompt · Ctrl+C Ctrl+C quit",
+    ],
+  });
 }

@@ -17,10 +17,36 @@ import {
   ProjectMutationError,
 } from "../../vendor/t3code/contracts/project.js";
 
+/** Loose subset of upstream's ProviderOptionDescriptor; unknown shapes are dropped, not fatal. */
+export const TuiOptionDescriptor = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  options: Schema.optionalKey(
+    ForwardCompatibleArray(
+      Schema.Struct({
+        id: Schema.String,
+        label: Schema.String,
+        isDefault: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  ),
+  currentValue: Schema.optionalKey(Schema.Unknown),
+  /** Choices applied by rewriting the prompt (Claude "ultrathink"), not via options. */
+  promptInjectedValues: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type TuiOptionDescriptor = typeof TuiOptionDescriptor.Type;
+
 export const TuiProviderModel = Schema.Struct({
   slug: Schema.String,
   name: Schema.String,
   isDefault: Schema.optionalKey(Schema.Boolean),
+  capabilities: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        optionDescriptors: Schema.optionalKey(ForwardCompatibleArray(TuiOptionDescriptor)),
+      }),
+    ),
+  ),
 });
 
 export const TuiProvider = Schema.Struct({

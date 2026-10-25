@@ -1,5 +1,7 @@
+import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { App } from "../ui/app.js";
+import { colors } from "../ui/theme.js";
 import {
   loadDefaultModel,
   loadPanelBindings,
@@ -18,10 +20,12 @@ usage:
   t3t                 start a draft for a new thread in this directory's project
   t3t -c, --continue  resume the most recent thread for this directory
   t3t --instance <id> --model <m> [--label <l>]   pick harness+model explicitly
+  t3t --effort <level>  reasoning effort for the next prompt (e.g. low, medium, high)
   t3t --server <url>  server override (default http://localhost:3773, env T3T_SERVER)
   t3t --demo          UI playground without a server
 
-keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)
+keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
+      Ctrl+C Ctrl+C quit (detach)
       plus any [[panels]] keys from config.toml (herdr floating panels)`;
 
 function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
@@ -42,6 +46,7 @@ export async function main(): Promise<void> {
       instance: { type: "string" },
       model: { type: "string" },
       label: { type: "string" },
+      effort: { type: "string" },
       server: { type: "string" },
       demo: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -74,6 +79,7 @@ export async function main(): Promise<void> {
   }
 
   let modelChoice: ModelChoice | undefined;
+  let effort = values.effort;
   if (values.instance && values.model) {
     modelChoice = {
       instanceId: values.instance,
@@ -82,7 +88,12 @@ export async function main(): Promise<void> {
     };
   } else {
     try {
-      modelChoice = loadDefaultModel();
+      const configured = loadDefaultModel();
+      if (configured) {
+        const { effort: configuredEffort, ...choice } = configured;
+        modelChoice = choice;
+        effort ??= configuredEffort;
+      }
     } catch (err) {
       console.error(String(err instanceof Error ? err.message : err));
       process.exitCode = 1;
@@ -111,6 +122,7 @@ export async function main(): Promise<void> {
       session?.sendPrompt(text);
     },
     onInterrupt: () => session?.interrupt(),
+    onCycleEffort: () => session?.cycleEffort(),
     onKeyAction: (key) => {
       const panel = panelsByKey.get(key);
       if (!panel) return;
@@ -151,23 +163,40 @@ export async function main(): Promise<void> {
   app.setState("connecting");
   if (modelChoice) app.setModelLabel(modelChoice.label);
 
+  const serverUrl = resolveServerUrl(values.server);
+  const home = homedir();
+  const cwd = process.cwd();
+  const rows: [string, string][] = [
+    ["server", serverUrl],
+    ["dir", cwd === home || cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd],
+    ["thread", values.continue ? "continue latest" : "new"],
+  ];
   if (panels.length > 0) {
     if (herdr.available) {
       for (const panel of panels) app.bindKey(panel.key, panel.key);
-      app.addNote(`panels: ${panels.map((p) => `${p.key} ${p.label}`).join(" · ")}`);
+      rows.push(["panels", panels.map((p) => `${p.key} ${p.label}`).join(" · ")]);
     } else {
-      app.addNote("panels configured but not running inside herdr — keys disabled");
+      rows.push(["panels", colors.warn("disabled — not running inside herdr")]);
     }
   }
+  app.showWelcome({
+    title: "t3code-tui",
+    rows,
+    hints: [
+      "Enter send · Esc interrupt · Ctrl+X cycle effort",
+      "Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)",
+    ],
+  });
 
   try {
     session = await connect(
       {
-        serverUrl: resolveServerUrl(values.server),
+        serverUrl,
         token,
         cwd: process.cwd(),
         continueThread: values.continue,
         ...(modelChoice ? { modelChoice } : {}),
+        ...(effort ? { effort } : {}),
       },
       {
         onState: (state, detail, runningSince) => {
@@ -178,9 +207,14 @@ export async function main(): Promise<void> {
         onAssistantMessage: (id, content, streaming) =>
           app.assistantMessage(id, content, streaming),
         onUserMessage: (_id, content) => app.addUserMessage(content),
-        onActivity: (key, line, tone, body) => app.upsertActivity(key, line, tone, body),
+        onActivity: (key, line, tone, body, group) =>
+          app.upsertActivity(key, line, tone, body, group),
         onTitle: (title) => app.setTitle(title),
         onContextWindow: (used, max) => app.setContextWindow(used, max),
+        onModel: (label, effort) => {
+          app.setModelLabel(label);
+          app.setEffort(effort?.value ?? null);
+        },
         onNote: (text) => app.addNote(text),
         onError: (text) => {
           app.setState("error");

@@ -7,6 +7,15 @@ export type ThreadState = "ready" | "running" | "blocked" | "error" | "disconnec
 
 export type ActivityTone = "tool" | "approval" | "error";
 
+/** Present on lines that may fold with consecutive same-label calls ("Bash ×20"). */
+export interface ActivityGroup {
+  label: string;
+  /** The line minus its label, e.g. " · git status …". */
+  suffix: string;
+  failed: boolean;
+  running: boolean;
+}
+
 export interface NetEvents {
   /**
    * Session/turn state derived from shell + thread subscriptions.
@@ -23,15 +32,37 @@ export interface NetEvents {
    * of appending. Server bookkeeping (tone "info": checkpoints, context-window
    * updates) is filtered out before reaching the UI.
    */
-  onActivity: (key: string, line: string, tone: ActivityTone, body?: readonly string[]) => void;
+  onActivity: (
+    key: string,
+    line: string,
+    tone: ActivityTone,
+    body?: readonly string[],
+    group?: ActivityGroup,
+  ) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
   /** Latest provider context-window usage (from provider-turn token usage). */
   onContextWindow: (usedTokens: number, maxTokens?: number) => void;
+  /**
+   * Model + reasoning effort the next prompt will use. `effort` is undefined
+   * when the model has no effort setting.
+   */
+  onModel: (label: string, effort: EffortState | undefined) => void;
   /** Non-fatal informational note for the transcript. */
   onNote: (text: string) => void;
   /** Fatal or user-actionable error. */
   onError: (text: string) => void;
+}
+
+export interface EffortState {
+  /** Provider option id carrying it ("effort" for Claude, "reasoningEffort" for Codex, …). */
+  optionId: string;
+  value: string;
+  label: string;
+  /** Selectable values, in the server's order. */
+  choices: readonly string[];
+  /** Value already stored on the thread/selection, if any. */
+  stated: string | undefined;
 }
 
 export interface ModelChoice {
@@ -51,6 +82,8 @@ export interface ConnectOptions {
   continueThread: boolean;
   /** Required for new threads (prototype: no picker; from flags/config). */
   modelChoice?: ModelChoice;
+  /** Initial reasoning effort (e.g. "high") for the next prompt; ignored if the model lacks one. */
+  effort?: string;
   /** Internal diagnostics mode: subscribe/read config only; never resolve or create a project. */
   readOnly?: boolean;
 }
@@ -58,6 +91,8 @@ export interface ConnectOptions {
 export interface Session {
   /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread). */
   sendPrompt: (text: string) => void;
+  /** Advance the reasoning effort for the next prompt (wraps around). */
+  cycleEffort: () => void;
   /** Interrupt the running turn. */
   interrupt: () => void;
   /** Detach: close the socket, leave the agent running. */

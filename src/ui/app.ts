@@ -9,6 +9,9 @@ import {
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
+import { Welcome, type WelcomeInfo } from "./welcome.js";
+import { ActivityGroupLine } from "./activityGroup.js";
+import type { ActivityGroup } from "../net/types.js";
 
 export type SessionState =
   | "connecting"
@@ -21,6 +24,7 @@ export type SessionState =
 export interface AppHandlers {
   onSubmit: (text: string) => void;
   onInterrupt: () => void;
+  onCycleEffort: () => void;
   onQuit: () => void;
   /** Fired for a key registered via `bindKey`; the id is caller-defined. */
   onKeyAction?: (id: string) => void;
@@ -61,7 +65,7 @@ function colorDiffLine(line: string): string {
 }
 
 /**
- * Plain-TS UI shell: transcript (native scrollback) + status line + prompt.
+ * Plain-TS UI shell: transcript (native scrollback) + prompt + status line.
  * Driven entirely from outside via method calls; no Effect imports here.
  */
 export class App {
@@ -69,10 +73,17 @@ export class App {
   private statusLine = new Text("");
   private editor: Editor;
   private modelLabel = "";
+  /** Undefined until known; null when the model has no effort setting. */
+  private effort: string | null | undefined;
   private state: SessionState = "connecting";
   private lastCtrlC = 0;
   private assistant = new Map<string, { md: Markdown; text: string }>();
   private activities = new Map<string, Text>();
+  /** Grouped activity key → its folded line. */
+  private groups = new Map<string, { line: ActivityGroupLine; text: Text }>();
+  /** The group a new same-label call may join; only while it's the newest block. */
+  private openGroup: { line: ActivityGroupLine; text: Text } | undefined;
+  private lastBlock: Parameters<TuiMainScreen["addChild"]>[0] | undefined;
   private runningSince: number | undefined;
   private runningTimer: NodeJS.Timeout | undefined;
   private contextWindow: { used: number; max?: number } | undefined;
@@ -91,8 +102,8 @@ export class App {
       handlers.onSubmit(trimmed);
     };
 
-    this.tui.addChild(this.statusLine);
     this.tui.addChild(this.editor);
+    this.tui.addChild(this.statusLine);
     this.tui.setFocus(this.editor);
     this.tui.addInputListener((data) => this.onGlobalInput(data));
     this.renderStatus();
@@ -103,7 +114,7 @@ export class App {
   }
 
   /**
-   * Register a global key. Checked after the built-in Esc/Ctrl+C/Ctrl+D keys
+   * Register a global key. Checked after the built-in Esc/Ctrl+C/Ctrl+D/Ctrl+X keys
    * and before the editor sees the input, so bind modifier chords only —
    * printable keys belong to the prompt.
    */
@@ -125,6 +136,12 @@ export class App {
 
   setModelLabel(label: string): void {
     this.modelLabel = label;
+    this.renderStatus();
+  }
+
+  /** Reasoning effort for the next prompt; null = model has no effort setting. */
+  setEffort(effort: string | null): void {
+    this.effort = effort;
     this.renderStatus();
   }
 
@@ -160,14 +177,20 @@ export class App {
 
   /**
    * Add or update-in-place the activity line identified by `key`. `body` lines
-   * render indented below it; leading +/- gets diff coloring.
+   * render indented below it; leading +/- gets diff coloring. Lines with a
+   * `group` fold into the previous block when it is a group of the same label.
    */
   upsertActivity(
     key: string,
     line: string,
     tone: "tool" | "approval" | "error" = "tool",
     body?: readonly string[],
+    group?: ActivityGroup,
   ): void {
+    if (group && !this.activities.has(key)) {
+      this.upsertGroupedActivity(key, group);
+      return;
+    }
     const color =
       tone === "error" ? colors.error : tone === "approval" ? colors.warn : colors.activity;
     let rendered = color(`⏺ ${line}`);
@@ -183,6 +206,34 @@ export class App {
     const text = new Text(rendered);
     this.activities.set(key, text);
     this.addBlock(text);
+  }
+
+  private upsertGroupedActivity(key: string, group: ActivityGroup): void {
+    let entry = this.groups.get(key);
+    let created = false;
+    if (!entry) {
+      const open = this.openGroup;
+      if (open && open.text === this.lastBlock && open.line.label === group.label) {
+        entry = open;
+      } else {
+        entry = { line: new ActivityGroupLine(group.label), text: new Text("") };
+        created = true;
+      }
+      this.groups.set(key, entry);
+    }
+    entry.line.upsert(key, group);
+    entry.text.setText(colors.activity(`⏺ ${entry.line.render()}`));
+    if (created) {
+      this.openGroup = entry;
+      this.addBlock(entry.text);
+    } else {
+      this.tui.requestRender();
+    }
+  }
+
+  /** Start screen: a one-time box at the top of the transcript. */
+  showWelcome(info: WelcomeInfo): void {
+    this.addBlock(new Welcome(info));
   }
 
   addNote(text: string): void {
@@ -207,17 +258,22 @@ export class App {
   }
 
   private addBlock(component: Parameters<TuiMainScreen["addChild"]>[0]): void {
-    // Keep order: transcript blocks precede status line + editor.
-    this.tui.removeChild(this.statusLine);
+    // Keep order: transcript blocks precede editor + status line.
     this.tui.removeChild(this.editor);
+    this.tui.removeChild(this.statusLine);
     this.tui.addChild(component);
-    this.tui.addChild(this.statusLine);
+    this.lastBlock = component;
     this.tui.addChild(this.editor);
+    this.tui.addChild(this.statusLine);
     this.tui.requestRender();
   }
 
   private renderStatus(): void {
     const model = this.modelLabel ? dim(this.modelLabel) + dim("  ·  ") : "";
+    const effort =
+      this.effort === undefined
+        ? ""
+        : dim("effort ") + (this.effort === null ? dim("n/a") : colors.accent(this.effort)) + dim("  ·  ");
     const timer =
       this.state === "running" && this.runningSince !== undefined
         ? " " + dim(formatElapsed(Date.now() - this.runningSince))
@@ -232,7 +288,7 @@ export class App {
       const color = pct !== undefined && pct >= 80 ? colors.warn : dim;
       context = dim("  ·  ") + color(text);
     }
-    this.statusLine.setText(`${model}${STATE_LABEL[this.state]}${timer}${context}`);
+    this.statusLine.setText(`${model}${effort}${STATE_LABEL[this.state]}${timer}${context}`);
     this.tui.requestRender();
   }
 
@@ -241,6 +297,10 @@ export class App {
     if (isKeyRelease(data)) return undefined;
     if (matchesKey(data, "escape") && this.state === "running") {
       this.handlers.onInterrupt();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+x")) {
+      this.handlers.onCycleEffort();
       return { consume: true };
     }
     // Ctrl+D on an empty prompt = EOF-style quit, like shells.
