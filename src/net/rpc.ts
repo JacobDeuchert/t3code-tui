@@ -4,6 +4,11 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import { EnvironmentAuthorizationError } from "../../vendor/t3code/contracts/auth.js";
 import { ForwardCompatibleArray } from "../../vendor/t3code/contracts/baseSchemas.js";
 import {
+  PersistChatAttachmentsError,
+  PersistChatAttachmentsInput,
+  PersistChatAttachmentsResult,
+} from "../../vendor/t3code/contracts/chatAttachment.js";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
@@ -57,6 +62,8 @@ export const TuiProvider = Schema.Struct({
   installed: Schema.Boolean,
   models: ForwardCompatibleArray(TuiProviderModel),
   availability: Schema.optionalKey(Schema.String),
+  /** The provider can't change models once a conversation has started. */
+  requiresNewThreadForModelChange: Schema.optionalKey(Schema.Boolean),
 });
 
 export const TuiServerConfig = Schema.Struct({
@@ -106,6 +113,11 @@ export const TuiRpcGroup = RpcGroup.make(
     payload: ProjectMutation,
     success: Project,
     error: Schema.Union([ProjectMutationError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make("assets.persistChatAttachments", {
+    payload: PersistChatAttachmentsInput,
+    success: PersistChatAttachmentsResult,
+    error: Schema.Union([PersistChatAttachmentsError, EnvironmentAuthorizationError]),
   }),
   Rpc.make("server.getConfig", {
     payload: Schema.Struct({}),

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import type { KeyId } from "@earendil-works/pi-tui";
-import type { ModelChoice } from "../net/types.js";
+import type { Favorite, ModelChoice, PromptCacheTtlLookup } from "../net/types.js";
 
 export const CONFIG_DIR = join(
   process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"),
@@ -14,7 +14,7 @@ export const CONFIG_PATH = join(CONFIG_DIR, "config.toml");
 export const DEFAULT_SERVER = "http://localhost:3773";
 
 /**
- * Optional config file, minimal prototype schema:
+ * Optional `[defaultModel]`, the model new threads start with:
  *
  *   schema = 1
  *   [defaultModel]
@@ -23,7 +23,8 @@ export const DEFAULT_SERVER = "http://localhost:3773";
  *   label = "Claude / Opus 5"   # optional
  *   effort = "high"             # optional, reasoning effort for new prompts
  *
- * Precedence for model selection: flags > this > project default > server default.
+ * Precedence for model selection: flags > this > first `[[favorites]]` entry >
+ * project default > server default.
  */
 export function loadDefaultModel(): (ModelChoice & { effort?: string }) | undefined {
   let raw: string;
@@ -32,19 +33,92 @@ export function loadDefaultModel(): (ModelChoice & { effort?: string }) | undefi
   } catch {
     return undefined;
   }
+  return parseDefaultModel(raw, CONFIG_PATH);
+}
+
+/** Exported for tests; `loadDefaultModel` is the caller-facing entry point. */
+export function parseDefaultModel(
+  raw: string,
+  source = CONFIG_PATH,
+): (ModelChoice & { effort?: string }) | undefined {
+  let parsed: { defaultModel?: Record<string, unknown> };
   try {
-    const parsed = parseToml(raw) as { defaultModel?: Record<string, unknown> };
-    const entry = parsed.defaultModel;
-    if (!entry) return undefined;
+    parsed = parseToml(raw) as { defaultModel?: Record<string, unknown> };
+  } catch (err) {
+    throw new Error(`invalid config at ${source}: ${err instanceof Error ? err.message : err}`);
+  }
+  const entry = parsed.defaultModel;
+  if (entry) {
     const instanceId = typeof entry.instance === "string" ? entry.instance : undefined;
     const model = typeof entry.model === "string" ? entry.model : undefined;
-    if (!instanceId || !model) return undefined;
-    const label = typeof entry.label === "string" ? entry.label : `${instanceId} / ${model}`;
-    const effort = typeof entry.effort === "string" ? entry.effort : undefined;
-    return { instanceId, model, label, ...(effort ? { effort } : {}) };
-  } catch (err) {
-    throw new Error(`invalid config at ${CONFIG_PATH}: ${err instanceof Error ? err.message : err}`);
+    if (instanceId && model) {
+      const label = typeof entry.label === "string" ? entry.label : `${instanceId} / ${model}`;
+      const effort = typeof entry.effort === "string" ? entry.effort : undefined;
+      return { instanceId, model, label, ...(effort ? { effort } : {}) };
+    }
   }
+  const first = parseFavorites(raw, source)[0];
+  if (!first) return undefined;
+  return {
+    instanceId: first.instanceId,
+    model: first.model,
+    label: first.label ?? `${first.instanceId} / ${first.model}`,
+    ...(first.effort ? { effort: first.effort } : {}),
+  };
+}
+
+/**
+ * Optional `[[favorites]]`, the combos `/model` offers, in picker order:
+ *
+ *   [[favorites]]
+ *   instance = "claudeAgent"
+ *   model = "claude-opus-5"
+ *   effort = "high"             # optional; else the current effort if the model has it
+ *   label = "Opus high"         # optional; else the server's provider / model names
+ */
+export function loadFavorites(): Favorite[] {
+  let raw: string;
+  try {
+    raw = readFileSync(CONFIG_PATH, "utf8");
+  } catch {
+    return [];
+  }
+  return parseFavorites(raw, CONFIG_PATH);
+}
+
+/** Exported for tests; `loadFavorites` is the caller-facing entry point. */
+export function parseFavorites(raw: string, source = CONFIG_PATH): Favorite[] {
+  let parsed: { favorites?: unknown };
+  try {
+    parsed = parseToml(raw) as { favorites?: unknown };
+  } catch (err) {
+    throw new Error(`invalid config at ${source}: ${err instanceof Error ? err.message : err}`);
+  }
+  const entries = parsed.favorites;
+  if (entries === undefined) return [];
+  if (!Array.isArray(entries)) {
+    throw new Error(`invalid favorites in ${source}: expected [[favorites]] tables`);
+  }
+  return entries.map((entry: Record<string, unknown>, index) => {
+    const where = `favorites[${index}] in ${source}`;
+    if (typeof entry.instance !== "string" || entry.instance === "") {
+      throw new Error(`invalid ${where}: "instance" must be a non-empty string`);
+    }
+    if (typeof entry.model !== "string" || entry.model === "") {
+      throw new Error(`invalid ${where}: "model" must be a non-empty string`);
+    }
+    for (const key of ["effort", "label"] as const) {
+      if (entry[key] !== undefined && typeof entry[key] !== "string") {
+        throw new Error(`invalid ${where}: "${key}" must be a string`);
+      }
+    }
+    return {
+      instanceId: entry.instance,
+      model: entry.model,
+      ...(typeof entry.effort === "string" ? { effort: entry.effort } : {}),
+      ...(typeof entry.label === "string" ? { label: entry.label } : {}),
+    };
+  });
 }
 
 /** A key that opens a herdr plugin pane while the TUI keeps running. */
@@ -153,6 +227,63 @@ export function parsePanelBindings(raw: string, source = CONFIG_PATH): PanelBind
       label: typeof row.label === "string" ? row.label : entrypoint,
     } satisfies PanelBinding;
   });
+}
+
+/**
+ * Optional `[promptCache]` lifetimes for providers that don't report one
+ * (Claude does; Codex and others don't):
+ *
+ *   [promptCache]
+ *   "gpt-5.5" = "10m"        # model slug
+ *   codex-work = "5m"        # provider instance id
+ *   codex = 300              # driver kind; plain numbers are seconds
+ *
+ * Most specific wins: model, then instance, then driver. Unconfigured
+ * providers show no cache countdown.
+ */
+export function loadPromptCacheTtls(): PromptCacheTtlLookup {
+  let raw: string;
+  try {
+    raw = readFileSync(CONFIG_PATH, "utf8");
+  } catch {
+    return () => undefined;
+  }
+  return parsePromptCacheTtls(raw, CONFIG_PATH);
+}
+
+const DURATION_UNIT_MS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000 };
+
+/** Exported for tests; `loadPromptCacheTtls` is the caller-facing entry point. */
+export function parsePromptCacheTtls(raw: string, source = CONFIG_PATH): PromptCacheTtlLookup {
+  let parsed: { promptCache?: unknown };
+  try {
+    parsed = parseToml(raw) as { promptCache?: unknown };
+  } catch (err) {
+    throw new Error(`invalid config at ${source}: ${err instanceof Error ? err.message : err}`);
+  }
+  const table = parsed.promptCache;
+  if (table === undefined) return () => undefined;
+  if (typeof table !== "object" || table === null || Array.isArray(table)) {
+    throw new Error(`invalid [promptCache] in ${source}: expected a table`);
+  }
+  const ttls = new Map<string, number>();
+  for (const [key, value] of Object.entries(table)) {
+    const match = typeof value === "string" ? /^(\d+)([smh])$/.exec(value.trim()) : null;
+    const ms =
+      typeof value === "number" && Number.isInteger(value) && value > 0
+        ? value * 1000
+        : match
+          ? Number(match[1]) * DURATION_UNIT_MS[match[2]!]!
+          : 0;
+    if (ms <= 0) {
+      throw new Error(
+        `invalid [promptCache] entry "${key}" in ${source}: expected a duration like "5m", "1h" or seconds`,
+      );
+    }
+    ttls.set(key, ms);
+  }
+  return ({ model, instanceId, driver }) =>
+    (model !== undefined ? ttls.get(model) : undefined) ?? ttls.get(instanceId) ?? ttls.get(driver);
 }
 
 export function resolveServerUrl(flag?: string): string {

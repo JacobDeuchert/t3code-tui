@@ -4,21 +4,30 @@ import { App } from "../ui/app.js";
 import { colors } from "../ui/theme.js";
 import {
   loadDefaultModel,
+  loadFavorites,
   loadPanelBindings,
+  loadPromptCacheTtls,
   loadToken,
   resolveServerUrl,
   type PanelBinding,
 } from "./config.js";
 import { runDemo } from "./demo.js";
-import type { ModelChoice, Session, ThreadState } from "../net/types.js";
+import type {
+  Favorite,
+  ModelChoice,
+  PromptCacheTtlLookup,
+  Session,
+  ThreadState,
+} from "../net/types.js";
 import { connect } from "../net/session.js";
 import { HerdrClient } from "../net/herdr.js";
+import { gitBranch } from "./git.js";
 
 const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
 
 usage:
   t3t                 start a draft for a new thread in this directory's project
-  t3t -c, --continue  resume the most recent thread for this directory
+  t3t -c, --continue  resume the most recent thread for this directory (new if none)
   t3t -r, --resume    pick one of this directory's threads to attach to
   t3t -r <thread-id>  attach to a thread by id (or unique prefix), any project
   t3t --instance <id> --model <m> [--label <l>]   pick harness+model explicitly
@@ -27,9 +36,10 @@ usage:
   t3t --demo          UI playground without a server
 
 commands: /resume switch to another thread in this folder · /new start a new thread
+          /model switch to a [[favorites]] model · /status show connection, thread, model and keys
 
 keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
-      Ctrl+C Ctrl+C quit (detach)
+      Ctrl+C Ctrl+C / Ctrl+D quit (detach)
       plus any [[panels]] keys from config.toml (herdr floating panels)`;
 
 function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
@@ -114,8 +124,12 @@ export async function main(): Promise<void> {
   }
 
   let panels: PanelBinding[];
+  let promptCacheTtl: PromptCacheTtlLookup;
+  let favorites: Favorite[];
   try {
     panels = loadPanelBindings();
+    promptCacheTtl = loadPromptCacheTtls();
+    favorites = loadFavorites();
   } catch (err) {
     console.error(String(err instanceof Error ? err.message : err));
     process.exitCode = 1;
@@ -144,13 +158,17 @@ export async function main(): Promise<void> {
   };
 
   const app = new App({
-    onSubmit: (text) => {
+    onSubmit: (text, images) => {
       app.addUserMessage(text);
-      session?.sendPrompt(text);
+      session?.sendPrompt(text, images);
     },
     onInterrupt: () => session?.interrupt(),
     onCycleEffort: () => session?.cycleEffort(),
     onCommand: (name) => {
+      if (name === "status") {
+        showStatus();
+        return;
+      }
       const current = session;
       if (!current) {
         app.addNote(`/${name} is available once connected`);
@@ -176,6 +194,28 @@ export async function main(): Promise<void> {
           app.setTitle("t3code-tui");
           app.addNote("new thread — your next prompt starts it");
           return;
+        case "model": {
+          if (favorites.length === 0) {
+            app.addNote("no models to pick — add [[favorites]] to ~/.config/t3code-tui/config.toml");
+            return;
+          }
+          void app.pickModel(current.modelCandidates(favorites)).then((candidate) => {
+            if (!candidate || candidate.current) return;
+            if (candidate.unavailable) {
+              app.addNote(`can't use ${candidate.label}: ${candidate.unavailable}`);
+              return;
+            }
+            if (candidate.needsNewThread) {
+              app.resetTranscript();
+              current.newThread(candidate.favorite);
+              app.setTitle("t3code-tui");
+              app.addNote(`new thread with ${candidate.label} — your next prompt starts it`);
+              return;
+            }
+            current.setModel(candidate.favorite);
+          });
+          return;
+        }
       }
     },
     onKeyAction: (key) => {
@@ -203,14 +243,35 @@ export async function main(): Promise<void> {
 
   app.start();
   app.setState("connecting");
+  // The agent may switch branches during a turn; re-check whenever the state changes.
+  const refreshBranch = () => void gitBranch(process.cwd()).then((b) => app.setBranch(b));
+  refreshBranch();
   if (modelChoice) app.setModelLabel(modelChoice.label);
 
   const serverUrl = resolveServerUrl(values.server);
   const home = homedir();
   const cwd = process.cwd();
+  const dirRow: [string, string] = [
+    "dir",
+    cwd === home || cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd,
+  ];
+  const panelRows: [string, string][] = [];
+  if (panels.length > 0) {
+    if (herdr.available) {
+      for (const panel of panels) app.bindKey(panel.key, panel.key);
+      panelRows.push(["panels", panels.map((p) => `${p.key} ${p.label}`).join(" · ")]);
+    } else {
+      panelRows.push(["panels", colors.warn("disabled — not running inside herdr")]);
+    }
+  }
+  const hints = [
+    "Enter send · Esc interrupt · Ctrl+X cycle effort",
+    "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
+    "/resume switch thread · /new new thread · /model switch model · /status this info",
+  ];
   const rows: [string, string][] = [
     ["server", serverUrl],
-    ["dir", cwd === home || cwd.startsWith(home + "/") ? "~" + cwd.slice(home.length) : cwd],
+    dirRow,
     [
       "thread",
       resumeThreadId !== undefined
@@ -221,24 +282,25 @@ export async function main(): Promise<void> {
             ? "continue latest"
             : "new",
     ],
+    ...panelRows,
   ];
-  if (panels.length > 0) {
-    if (herdr.available) {
-      for (const panel of panels) app.bindKey(panel.key, panel.key);
-      rows.push(["panels", panels.map((p) => `${p.key} ${p.label}`).join(" · ")]);
-    } else {
-      rows.push(["panels", colors.warn("disabled — not running inside herdr")]);
-    }
+  app.showWelcome({ title: "t3code-tui", rows, hints });
+
+  function showStatus(): void {
+    const thread = session?.currentThread();
+    app.showWelcome({
+      title: "status",
+      rows: [
+        ["server", session ? serverUrl : `${serverUrl} ${colors.warn("(not connected yet)")}`],
+        dirRow,
+        ["thread", thread ? thread.title || "untitled" : "new (draft)"],
+        ...(thread ? [["id", thread.id] as [string, string]] : []),
+        ...app.statusRows(),
+        ...panelRows,
+      ],
+      hints,
+    });
   }
-  app.showWelcome({
-    title: "t3code-tui",
-    rows,
-    hints: [
-      "Enter send · Esc interrupt · Ctrl+X cycle effort",
-      "Ctrl+C clear prompt · Ctrl+C Ctrl+C quit (detach)",
-      "/resume switch thread · /new new thread",
-    ],
-  });
 
   try {
     session = await connect(
@@ -261,20 +323,25 @@ export async function main(): Promise<void> {
           : {}),
         ...(modelChoice ? { modelChoice } : {}),
         ...(effort ? { effort } : {}),
+        promptCacheTtl,
       },
       {
         onState: (state, detail, runningSince) => {
           activeTurn = state === "running";
           app.setState(stateFromNet(state), runningSince);
+          refreshBranch();
           if (detail) app.addNote(detail);
         },
+        onBackgroundWork: (summary) => app.setBackgroundWork(summary),
         onAssistantMessage: (id, content, streaming) =>
           app.assistantMessage(id, content, streaming),
+        onReasoning: (key, text) => app.setThinking(key, text),
         onUserMessage: (_id, content) => app.addUserMessage(content),
         onActivity: (key, line, tone, body, group) =>
           app.upsertActivity(key, line, tone, body, group),
         onTitle: (title) => app.setTitle(title),
         onContextWindow: (used, max) => app.setContextWindow(used, max),
+        onPromptCache: (expiresAt, estimated) => app.setPromptCache(expiresAt, estimated),
         onModel: (label, effort) => {
           app.setModelLabel(label);
           app.setEffort(effort?.value ?? null);
@@ -286,7 +353,7 @@ export async function main(): Promise<void> {
         },
       },
     );
-    if (!values.continue && !values.resume && !session.hasThread()) {
+    if (!values.resume && !session.hasThread()) {
       app.setState("ready");
     }
   } catch (err) {

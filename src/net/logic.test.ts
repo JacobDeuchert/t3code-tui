@@ -3,12 +3,18 @@ import test from "node:test";
 import * as DateTime from "effect/DateTime";
 import {
   deriveThreadState,
+  summarizeBackgroundWork,
+  favoriteUnavailableReason,
   findThreadById,
   latestThreadForProject,
+  modelChangeBlockReason,
   nextEffort,
+  promptCacheExpiry,
   resolveEffort,
   resolveModel,
+  runtimeModeFor,
   threadsForProject,
+  threadSupportsProviderHandoff,
   truncateThreadTitle,
   withOption,
 } from "./logic.js";
@@ -33,6 +39,19 @@ test("resolveModel prefers explicit, then project default, then available provid
   assert.equal(resolveModel(undefined, undefined, config)?.model, "opus");
   assert.equal(resolveModel(undefined, { instanceId: "claude", model: "sonnet" }, config)?.model, "sonnet");
   assert.equal(resolveModel({ instanceId: "x", model: "y", label: "chosen" }, undefined, config)?.label, "chosen");
+});
+
+test("runtimeModeFor uses auto for Claude and full access elsewhere", () => {
+  const provider = { displayName: "", enabled: true, installed: true, models: [] };
+  const config = {
+    providers: [
+      { ...provider, instanceId: "claude", driver: "claudeAgent" },
+      { ...provider, instanceId: "codex", driver: "codex" },
+    ],
+  };
+  assert.equal(runtimeModeFor(config, "claude"), "auto");
+  assert.equal(runtimeModeFor(config, "codex"), "full-access");
+  assert.equal(runtimeModeFor(config, "missing"), "full-access");
 });
 
 test("deriveThreadState prioritizes blocked and reports run failures", () => {
@@ -74,6 +93,24 @@ test("deriveThreadState reports the activity run start and background holds", ()
   const completed = { status: "completed", activityRunStatus: null };
   assert.equal(derive({ ...completed, pendingBackgroundTasks: [{ kind: "command" }] }).state, "ready");
   assert.equal(derive({ ...completed, pendingBackgroundTasks: [{ kind: "subagent" }] }).state, "running");
+  assert.equal(derive({ ...completed, pendingBackgroundTasks: [{ kind: "monitor" }] }).state, "ready");
+  assert.equal(
+    derive({ ...completed, pendingBackgroundTasks: [{ kind: "monitor", awaited: true }] }).state,
+    "running",
+  );
+});
+
+test("summarizeBackgroundWork counts each kind, holding work first", () => {
+  assert.equal(summarizeBackgroundWork([]), undefined);
+  assert.equal(
+    summarizeBackgroundWork([
+      { kind: "command" },
+      { kind: "command" },
+      { kind: "monitor" },
+      { kind: "subagent" },
+    ]),
+    "1 subagent, 1 monitor, 2 shells",
+  );
 });
 
 test("latestThreadForProject skips archived/deleted threads and other projects", () => {
@@ -164,10 +201,184 @@ test("resolveEffort: override, then stated, then default; skips prompt-injected 
   assert.equal(nextEffort(resolveEffort(config, opus, undefined)!), "low");
 });
 
+test("resolveEffort reads OpenCode's variant select as effort", () => {
+  const config = {
+    providers: [{
+      instanceId: "opencode",
+      driver: "opencode",
+      enabled: true,
+      installed: true,
+      models: [{
+        slug: "openai/gpt-6.1-sol-fast",
+        name: "GPT-6.1 Sol Fast",
+        capabilities: {
+          optionDescriptors: [
+            { id: "agent", type: "select", options: [{ id: "build", label: "Build" }] },
+            {
+              id: "variant",
+              type: "select",
+              options: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }],
+              currentValue: "medium",
+            },
+          ],
+        },
+      }],
+    }],
+  };
+  const effort = resolveEffort(config, { instanceId: "opencode", model: "openai/gpt-6.1-sol-fast" }, "high");
+  assert.equal(effort?.optionId, "variant");
+  assert.equal(effort?.value, "high");
+});
+
 test("withOption replaces in place or appends", () => {
   assert.deepEqual(withOption(undefined, "effort", "low"), [{ id: "effort", value: "low" }]);
   assert.deepEqual(
     withOption([{ id: "a", value: true }, { id: "effort", value: "high" }], "effort", "low"),
     [{ id: "a", value: true }, { id: "effort", value: "low" }],
   );
+});
+
+test("promptCacheExpiry prefers the server's stated expiry", () => {
+  const turn = {
+    providerThreadId: "pt",
+    tokenUsage: {
+      updatedAt: "2026-10-25T10:00:30.000Z",
+      promptCacheTtlMs: 300_000,
+      promptCacheExpiresAt: "2026-10-25T10:05:00.000Z",
+    },
+  };
+  assert.deepEqual(
+    promptCacheExpiry({ turn, turns: [turn], providerThreads: [], runs: [] }),
+    { expiresAt: Date.parse("2026-10-25T10:05:00.000Z"), estimated: false },
+  );
+});
+
+test("promptCacheExpiry reuses the provider thread's last TTL for fully cached turns", () => {
+  const older = {
+    providerThreadId: "pt",
+    tokenUsage: { updatedAt: "2026-10-25T09:00:00.000Z", promptCacheTtlMs: 3_600_000 },
+  };
+  const otherThread = {
+    providerThreadId: "other",
+    tokenUsage: { updatedAt: "2026-10-25T09:30:00.000Z", promptCacheTtlMs: 300_000 },
+  };
+  const turn = { providerThreadId: "pt", tokenUsage: { updatedAt: "2026-10-25T10:00:00.000Z" } };
+  assert.deepEqual(
+    promptCacheExpiry({ turn, turns: [older, otherThread, turn], providerThreads: [], runs: [] }),
+    { expiresAt: Date.parse("2026-10-25T11:00:00.000Z"), estimated: true },
+  );
+});
+
+test("promptCacheExpiry falls back to the configured TTL for the latest run's model", () => {
+  const turn = { providerThreadId: "pt", tokenUsage: { updatedAt: "2026-10-25T10:00:00.000Z" } };
+  const seen: unknown[] = [];
+  const expiry = promptCacheExpiry({
+    turn,
+    turns: [turn],
+    providerThreads: [{ id: "pt", driver: "codex", providerInstanceId: "codex-work" }],
+    runs: [
+      { providerThreadId: "pt", ordinal: 1, modelSelection: { model: "gpt-old" } },
+      { providerThreadId: "pt", ordinal: 2, modelSelection: { model: "gpt-new" } },
+    ],
+    configuredTtl: (key) => {
+      seen.push(key);
+      return 600_000;
+    },
+  });
+  assert.deepEqual(seen, [{ model: "gpt-new", instanceId: "codex-work", driver: "codex" }]);
+  assert.deepEqual(expiry, { expiresAt: Date.parse("2026-10-25T10:10:00.000Z"), estimated: true });
+});
+
+test("promptCacheExpiry is unknown without usage or any TTL", () => {
+  const turn = { providerThreadId: "pt", tokenUsage: { updatedAt: "2026-10-25T10:00:00.000Z" } };
+  assert.equal(promptCacheExpiry({ turn, turns: [turn], providerThreads: [], runs: [] }), undefined);
+  assert.equal(
+    promptCacheExpiry({ turn: { providerThreadId: "pt" }, turns: [], providerThreads: [], runs: [] }),
+    undefined,
+  );
+});
+
+const switchConfig = {
+  providers: [
+    {
+      instanceId: "claude",
+      driver: "claude-code",
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      models: [{ slug: "opus", name: "Opus" }, { slug: "sonnet", name: "Sonnet" }],
+    },
+    {
+      instanceId: "fixed",
+      driver: "acp",
+      enabled: true,
+      installed: true,
+      requiresNewThreadForModelChange: true,
+      models: [{ slug: "a", name: "A" }, { slug: "b", name: "B" }],
+    },
+    { instanceId: "off", driver: "codex", enabled: false, installed: true, models: [] },
+  ],
+} as const;
+
+test("favoriteUnavailableReason names the missing provider, state or model", () => {
+  assert.equal(favoriteUnavailableReason(switchConfig, { instanceId: "claude", model: "opus" }), undefined);
+  assert.match(favoriteUnavailableReason(switchConfig, { instanceId: "nope", model: "x" }) ?? "", /no provider/);
+  assert.match(favoriteUnavailableReason(switchConfig, { instanceId: "off", model: "x" }) ?? "", /disabled/);
+  assert.match(favoriteUnavailableReason(switchConfig, { instanceId: "claude", model: "x" }) ?? "", /no model "x"/);
+});
+
+test("modelChangeBlockReason: provider switch needs handoff, fixed providers keep their model", () => {
+  const block = (current: [string, string], next: [string, string], supportsProviderHandoff = true) =>
+    modelChangeBlockReason({
+      config: switchConfig,
+      current: { instanceId: current[0], model: current[1] },
+      next: { instanceId: next[0], model: next[1] },
+      supportsProviderHandoff,
+    });
+  assert.equal(block(["claude", "opus"], ["claude", "sonnet"]), undefined);
+  assert.equal(block(["claude", "opus"], ["fixed", "a"]), undefined);
+  assert.match(block(["claude", "opus"], ["fixed", "a"], false) ?? "", /switch providers/);
+  assert.match(block(["fixed", "a"], ["fixed", "b"]) ?? "", /change models/);
+  assert.equal(block(["fixed", "a"], ["fixed", "a"]), undefined);
+});
+
+test("threadSupportsProviderHandoff follows the session capability, else the thread's history", () => {
+  const thread = {
+    id: "t1",
+    activeProviderThreadId: "pt1",
+    historyOrigin: undefined,
+    modelSelection: { instanceId: "claude", model: "opus" },
+  };
+  const providerThread = (sessionId: string | null) => ({
+    id: "pt1",
+    appThreadId: "t1",
+    providerSessionId: sessionId,
+    providerInstanceId: "claude",
+    nativeThreadRef: { id: "native" },
+  });
+  const session = (supports: boolean) => ({
+    id: "s1",
+    status: "ready",
+    capabilities: { sessions: { supportsProviderSwitchingViaHandoff: supports } },
+  });
+  const check = (projection: object) => threadSupportsProviderHandoff(projection as never);
+  assert.equal(check({ thread, runs: [], providerThreads: [], providerSessions: [] }), true);
+  assert.equal(
+    check({ thread, runs: [{ status: "completed" }], providerThreads: [providerThread("s1")], providerSessions: [session(false)] }),
+    false,
+  );
+  assert.equal(
+    check({ thread, runs: [{ status: "completed" }], providerThreads: [providerThread("s1")], providerSessions: [session(true)] }),
+    true,
+  );
+  // Detached session: the native provider thread still carries the handoff.
+  assert.equal(
+    check({ thread, runs: [{ status: "completed" }], providerThreads: [providerThread(null)], providerSessions: [] }),
+    true,
+  );
+  assert.equal(
+    check({ thread, runs: [{ status: "running", providerThreadId: null }], providerThreads: [], providerSessions: [] }),
+    false,
+  );
+  assert.equal(threadSupportsProviderHandoff(undefined), false);
 });

@@ -3,10 +3,21 @@ import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationProjectShell,
   OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
+  RuntimeMode,
 } from "../../vendor/t3code/contracts/index.js";
+import { backgroundWorkHoldsCompletion } from "../../vendor/t3code/shared/orchestrationV2PendingBackgroundWork.js";
 import type { TuiOptionDescriptor, TuiServerConfig } from "./rpc.js";
-import type { EffortState, ModelChoice, ThreadState } from "./types.js";
+import type { EffortState, ModelChoice, PromptCacheTtlLookup, ThreadState } from "./types.js";
+
+/** Run statuses that hold the thread busy (upstream client-runtime ACTIVE_RUN_STATUSES). */
+export const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+]);
 
 export interface ResolvedModel {
   readonly instanceId: string;
@@ -60,10 +71,99 @@ export function resolveModel(
   };
 }
 
+/** Claude gets the SDK's auto mode (classifier-approved actions); other providers keep full access. */
+export function runtimeModeFor(config: TuiServerConfig, instanceId: string): RuntimeMode {
+  const provider = config.providers.find((item) => item.instanceId === instanceId);
+  return provider?.driver === "claudeAgent" ? "auto" : "full-access";
+}
+
 export function modelLabel(config: TuiServerConfig, instanceId: string, slug: string): string {
   const provider = config.providers.find((item) => item.instanceId === instanceId);
   const model = provider?.models.find((item) => item.slug === slug);
   return `${provider?.displayName ?? instanceId} / ${model?.name ?? slug}`;
+}
+
+/** Why `favorite` can't be used on this server at all; undefined when it can. */
+export function favoriteUnavailableReason(
+  config: TuiServerConfig,
+  favorite: { readonly instanceId: string; readonly model: string },
+): string | undefined {
+  const provider = config.providers.find((item) => item.instanceId === favorite.instanceId);
+  if (!provider) return `no provider instance "${favorite.instanceId}"`;
+  const name = provider.displayName ?? provider.instanceId;
+  if (!provider.enabled) return `${name} is disabled`;
+  if (!provider.installed) return `${name} is not installed`;
+  if (provider.availability === "unavailable") return `${name} is unavailable`;
+  if (!provider.models.some((item) => item.slug === favorite.model)) {
+    return `${name} has no model "${favorite.model}"`;
+  }
+  return undefined;
+}
+
+type ProviderHandoffInput = Pick<
+  OrchestrationV2ThreadProjection,
+  "runs" | "providerSessions" | "providerThreads"
+> & {
+  readonly thread: Pick<
+    OrchestrationV2ThreadProjection["thread"],
+    "id" | "activeProviderThreadId" | "historyOrigin" | "modelSelection"
+  >;
+};
+
+/**
+ * Whether the thread can move to another provider (the server hands the
+ * context over). Mirrors upstream client-runtime threadSupportsProviderHandoff.
+ */
+export function threadSupportsProviderHandoff(projection: ProviderHandoffInput | undefined): boolean {
+  if (!projection) return false;
+  const activeRun = projection.runs.findLast((run) => ACTIVE_RUN_STATUSES.has(run.status));
+  const providerThreadId = activeRun?.providerThreadId ?? projection.thread.activeProviderThreadId;
+  const attached =
+    (providerThreadId === null
+      ? undefined
+      : projection.providerThreads.find((thread) => thread.id === providerThreadId)) ??
+    projection.providerThreads.find(
+      (thread) => thread.appThreadId === projection.thread.id && thread.providerSessionId !== null,
+    );
+  const sessionId = attached?.providerSessionId ?? null;
+  const session =
+    sessionId !== null
+      ? projection.providerSessions.find((item) => item.id === sessionId)
+      : projection.providerSessions.findLast(
+          (item) => item.status !== "stopped" && item.status !== "error",
+        );
+  if (session) return session.capabilities.sessions.supportsProviderSwitchingViaHandoff;
+  if (activeRun) return false;
+  if (projection.thread.historyOrigin === "v1_import" || projection.runs.length === 0) return true;
+  // A detached session's native provider thread still carries the handoff.
+  return projection.providerThreads.some(
+    (thread) =>
+      thread.id === projection.thread.activeProviderThreadId &&
+      thread.appThreadId === projection.thread.id &&
+      thread.providerInstanceId === projection.thread.modelSelection.instanceId &&
+      thread.nativeThreadRef !== null,
+  );
+}
+
+/**
+ * Why a started thread can't switch from `current` to `next` in place;
+ * undefined when it can. Mirrors upstream getStartedThreadModelChangeBlockReason.
+ */
+export function modelChangeBlockReason(input: {
+  readonly config: TuiServerConfig;
+  readonly current: { readonly instanceId: string; readonly model: string };
+  readonly next: { readonly instanceId: string; readonly model: string };
+  readonly supportsProviderHandoff: boolean;
+}): string | undefined {
+  const { config, current, next } = input;
+  if (current.instanceId !== next.instanceId) {
+    return input.supportsProviderHandoff ? undefined : "this thread can't switch providers";
+  }
+  if (current.model === next.model) return undefined;
+  const fixed = (instanceId: string) =>
+    config.providers.find((item) => item.instanceId === instanceId)?.requiresNewThreadForModelChange ===
+    true;
+  return fixed(current.instanceId) ? "this provider can't change models mid-thread" : undefined;
 }
 
 type ThreadStateInput = Pick<
@@ -110,10 +210,24 @@ export function deriveThreadState(
   }
 }
 
-function backgroundWorkHoldsCompletion(
+const BACKGROUND_KIND_LABELS: ReadonlyArray<
+  readonly [OrchestrationV2PendingBackgroundTask["kind"], string]
+> = [
+  ["subagent", "subagent"],
+  ["background_task", "task"],
+  ["monitor", "monitor"],
+  ["command", "shell"],
+];
+
+/** "1 subagent, 2 shells" for the work a thread left running; undefined when none. */
+export function summarizeBackgroundWork(
   tasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind">>,
-): boolean {
-  return tasks.some((task) => task.kind !== "command");
+): string | undefined {
+  const parts = BACKGROUND_KIND_LABELS.flatMap(([kind, label]) => {
+    const count = tasks.filter((task) => task.kind === kind).length;
+    return count === 0 ? [] : [`${count} ${label}${count === 1 ? "" : "s"}`];
+  });
+  return parts.length === 0 ? undefined : parts.join(", ");
 }
 
 type LatestThreadInput = Pick<
@@ -165,8 +279,11 @@ export function findThreadById<T extends { readonly id: string; readonly deleted
   throw new Error(`thread id prefix ${idOrPrefix} is ambiguous (${matches.length} threads)`);
 }
 
-/** Upstream's reasoning select ids (client-runtime modelTraits REASONING_SELECT_DESCRIPTOR_IDS). */
-const EFFORT_OPTION_IDS = ["reasoningEffort", "effort", "reasoning", "thinking"];
+/**
+ * Upstream's reasoning select ids (client-runtime modelTraits REASONING_SELECT_DESCRIPTOR_IDS),
+ * plus OpenCode's "variant", which the web UI also presents as reasoning.
+ */
+const EFFORT_OPTION_IDS = ["reasoningEffort", "effort", "reasoning", "thinking", "variant"];
 
 export interface OptionSelection {
   readonly id: string;
@@ -243,4 +360,81 @@ export function withOption(
   return rest.some((option) => option.id === id)
     ? rest.map((option) => (option.id === id ? { id, value } : option))
     : [...rest, { id, value }];
+}
+
+interface PromptCacheTurn {
+  readonly providerThreadId: string;
+  readonly tokenUsage?:
+    | {
+        readonly updatedAt: string;
+        readonly promptCacheTtlMs?: number | undefined;
+        readonly promptCacheExpiresAt?: string | undefined;
+      }
+    | undefined;
+}
+
+export interface PromptCacheExpiry {
+  /** Epoch ms when the provider drops the cached prompt. */
+  readonly expiresAt: number;
+  /** False only when the server stated the expiry itself. */
+  readonly estimated: boolean;
+}
+
+/**
+ * When `turn`'s prompt cache goes cold. Prefers the server's expiry; otherwise
+ * the turn's TTL, the provider thread's last reported TTL (Claude reports none
+ * for a request served fully from cache), then the configured fallback —
+ * each counted from the turn's last usage update.
+ */
+export function promptCacheExpiry(input: {
+  readonly turn: PromptCacheTurn;
+  readonly turns: readonly PromptCacheTurn[];
+  readonly providerThreads: readonly {
+    readonly id: string;
+    readonly driver: string;
+    readonly providerInstanceId: string;
+  }[];
+  readonly runs: readonly {
+    readonly providerThreadId: string | null;
+    readonly ordinal: number;
+    readonly modelSelection: { readonly model: string };
+  }[];
+  readonly configuredTtl?: PromptCacheTtlLookup | undefined;
+}): PromptCacheExpiry | undefined {
+  const usage = input.turn.tokenUsage;
+  if (!usage) return undefined;
+  const stated = Date.parse(usage.promptCacheExpiresAt ?? "");
+  if (Number.isFinite(stated)) return { expiresAt: stated, estimated: false };
+
+  const providerThreadId = input.turn.providerThreadId;
+  let reported = usage.promptCacheTtlMs === undefined ? undefined : usage;
+  if (!reported) {
+    for (const turn of input.turns) {
+      const candidate = turn.tokenUsage;
+      if (turn.providerThreadId !== providerThreadId || candidate?.promptCacheTtlMs === undefined) {
+        continue;
+      }
+      if (!reported || candidate.updatedAt > reported.updatedAt) reported = candidate;
+    }
+  }
+  const ttl = reported?.promptCacheTtlMs ?? configuredTtlFor(input, providerThreadId);
+  const updatedAt = Date.parse(usage.updatedAt);
+  if (ttl === undefined || !Number.isFinite(updatedAt)) return undefined;
+  return { expiresAt: updatedAt + ttl, estimated: true };
+}
+
+function configuredTtlFor(
+  input: Parameters<typeof promptCacheExpiry>[0],
+  providerThreadId: string,
+): number | undefined {
+  const providerThread = input.providerThreads.find((thread) => thread.id === providerThreadId);
+  if (!providerThread || !input.configuredTtl) return undefined;
+  const latestRun = input.runs
+    .filter((run) => run.providerThreadId === providerThreadId)
+    .toSorted((a, b) => b.ordinal - a.ordinal)[0];
+  return input.configuredTtl({
+    model: latestRun?.modelSelection.model,
+    instanceId: providerThread.providerInstanceId,
+    driver: providerThread.driver,
+  });
 }

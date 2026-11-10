@@ -1,4 +1,4 @@
-// Vendored from t3code 6e79211743 — packages/contracts/src/vcs.ts
+// Vendored from t3code 3ddc803326 — packages/contracts/src/vcs.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import * as Schema from "effect/Schema";
@@ -235,14 +235,6 @@ export class VcsProcessMissingExitCodeError extends Schema.TaggedError<VcsProces
     return `VCS process completed without an exit code in ${this.operation}: ${this.command} (${this.cwd})`;
   }
 }
-
-export const VcsOutputDecodeError = Schema.Union([
-  VcsProcessStdinWriteError,
-  VcsProcessOutputReadError,
-  VcsProcessOutputLimitError,
-  VcsProcessMissingExitCodeError,
-]);
-export type VcsOutputDecodeError = typeof VcsOutputDecodeError.Type;
 
 export class VcsRepositoryDetectionError extends Schema.TaggedError<VcsRepositoryDetectionError>()(
   "VcsRepositoryDetectionError",

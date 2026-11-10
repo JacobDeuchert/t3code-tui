@@ -21,6 +21,12 @@ const DEMO_COMMANDS = ["git status", "ls src", "rg TODO src", "pnpm typecheck", 
 
 const CHUNK_SIZE = 5;
 const DELAYS_MS = [30, 45, 60, 80] as const;
+const DEMO_ROWS: [string, string][] = [["server", "none — replies are canned"]];
+const DEMO_HINTS = [
+  "Enter send · Esc interrupt · Ctrl+X cycle effort",
+  "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit",
+  "/status this info",
+];
 
 export function runDemo(): void {
   let timer: NodeJS.Timeout | undefined;
@@ -92,6 +98,7 @@ export function runDemo(): void {
         }
         call += 1;
         const command = DEMO_COMMANDS[call - 1]!;
+        app.setThinking(`${turn}-think-${call}`, `Next I want to run \`${command}\` to see what it reports before touching anything.`);
         app.upsertActivity(`${turn}-bash-${call}`, `Bash · ${command} …`, "tool", undefined, {
           label: "Bash",
           suffix: ` · ${command} …`,
@@ -107,7 +114,17 @@ export function runDemo(): void {
       app.setState("ready");
       app.addNote("turn interrupted");
     },
-    onCommand: (name) => app.addNote(`/${name} needs a server — not available in demo mode`),
+    onCommand: (name) => {
+      if (name === "status") {
+        app.showWelcome({
+          title: "status",
+          rows: [...DEMO_ROWS, ...app.statusRows()],
+          hints: DEMO_HINTS,
+        });
+        return;
+      }
+      app.addNote(`/${name} needs a server — not available in demo mode`);
+    },
     onCycleEffort: () => {
       effortIndex = (effortIndex + 1) % DEMO_EFFORTS.length;
       app.setEffort(DEMO_EFFORTS[effortIndex]!);
@@ -126,10 +143,7 @@ export function runDemo(): void {
   app.setState("ready");
   app.showWelcome({
     title: "t3code-tui demo",
-    rows: [["server", "none — replies are canned"]],
-    hints: [
-      "Enter send · Esc interrupt · Ctrl+X cycle effort",
-      "Ctrl+C clear prompt · Ctrl+C Ctrl+C quit",
-    ],
+    rows: DEMO_ROWS,
+    hints: DEMO_HINTS,
   });
 }

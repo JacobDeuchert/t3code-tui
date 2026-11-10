@@ -5,9 +5,10 @@ import {
   getKeybindings,
   Input,
   SelectList,
+  type SelectItem,
   truncateToWidth,
 } from "@earendil-works/pi-tui";
-import type { ThreadCandidate, ThreadState } from "../net/types.js";
+import type { ModelCandidate, ThreadCandidate, ThreadState } from "../net/types.js";
 import { bold, colors, dim, selectListTheme } from "./theme.js";
 
 const MAX_VISIBLE = 10;
@@ -27,22 +28,49 @@ export function formatAge(ms: number, now = Date.now()): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
+/** Resume picker rows: thread title, then state, age and model. */
+export function threadItems(candidates: readonly ThreadCandidate[], now = Date.now()): SelectItem[] {
+  return candidates.map((candidate) => ({
+    value: candidate.id,
+    label: candidate.title,
+    description: [STATE_BADGE[candidate.state], formatAge(candidate.activeAt, now), candidate.model]
+      .filter(Boolean)
+      .join(" · "),
+  }));
+}
+
+/** `/model` rows, valued by index: label, then effort and why it can't apply in place. */
+export function modelItems(candidates: readonly ModelCandidate[]): SelectItem[] {
+  return candidates.map((candidate, index) => ({
+    value: String(index),
+    label: (candidate.current ? "● " : "  ") + candidate.label,
+    description: [
+      candidate.effort && `effort ${candidate.effort}`,
+      candidate.unavailable && colors.error(candidate.unavailable),
+      candidate.needsNewThread && colors.warn(`new thread — ${candidate.needsNewThread}`),
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  }));
+}
+
 /**
- * Resume picker: type to fuzzy-filter thread titles, ↑↓ to move, Enter to
- * attach, Esc to cancel. The filter input keeps the cursor; arrows/Enter/Esc
- * go to the list.
+ * Inline picker in place of the prompt: type to fuzzy-filter labels, ↑↓ to
+ * move, Enter to pick, Esc to cancel. The filter input keeps the cursor;
+ * arrows/Enter/Esc go to the list.
  */
-export class ThreadPicker implements Component, Focusable {
+export class Picker implements Component, Focusable {
   private input = new Input();
   private list: SelectList;
   private _focused = false;
 
   constructor(
-    private readonly candidates: readonly ThreadCandidate[],
-    private readonly onPick: (id: string) => void,
+    private readonly header: string,
+    private readonly items: readonly SelectItem[],
+    private readonly onPick: (value: string) => void,
     private readonly onCancel: () => void,
   ) {
-    this.list = this.buildList(candidates);
+    this.list = this.buildList(items);
   }
 
   get focused(): boolean {
@@ -60,7 +88,7 @@ export class ThreadPicker implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const header = bold("Resume a thread") + dim("  type to filter · ↑↓ move · Enter attach · Esc cancel");
+    const header = bold(this.header) + dim("  type to filter · ↑↓ move · Enter pick · Esc cancel");
     return [
       "",
       truncateToWidth(header, width),
@@ -85,28 +113,15 @@ export class ThreadPicker implements Component, Focusable {
     const query = this.input.getValue();
     if (query !== before) {
       this.list = this.buildList(
-        query.trim() === "" ? this.candidates : fuzzyFilter([...this.candidates], query, (c) => c.title),
+        query.trim() === "" ? this.items : fuzzyFilter([...this.items], query, (item) => item.label),
       );
     }
   }
 
-  private buildList(candidates: readonly ThreadCandidate[]): SelectList {
-    const now = Date.now();
-    const list = new SelectList(
-      candidates.map((candidate) => {
-        const badge = STATE_BADGE[candidate.state];
-        return {
-          value: candidate.id,
-          label: candidate.title,
-          description: [badge, formatAge(candidate.activeAt, now), candidate.model]
-            .filter(Boolean)
-            .join(" · "),
-        };
-      }),
-      MAX_VISIBLE,
-      selectListTheme,
-      { maxPrimaryColumnWidth: 60 },
-    );
+  private buildList(items: readonly SelectItem[]): SelectList {
+    const list = new SelectList([...items], MAX_VISIBLE, selectListTheme, {
+      maxPrimaryColumnWidth: 60,
+    });
     list.onSelect = (item) => this.onPick(item.value);
     list.onCancel = () => this.onCancel();
     return list;

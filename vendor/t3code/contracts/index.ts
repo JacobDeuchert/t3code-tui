@@ -21,3 +21,8 @@ export * from "./orchestrationProject.js";
 export * from "./orchestrationV2.js";
 export * from "./threadPullRequest.js";
 export * from "./project.js";
+export * from "./guestShare.js";
+export * from "./orchestrationV2IdTable.js";
+export * from "./secretReference.js";
+export * from "./threadSearch.js";
+export * from "./threadTags.js";

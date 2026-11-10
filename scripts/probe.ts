@@ -6,11 +6,14 @@ import type { NetEvents } from "../src/net/types.js";
 
 const events: NetEvents = {
   onState: (state, detail) => console.log("state:", state, detail ?? ""),
+  onBackgroundWork: (summary) => console.log("background:", summary ?? "none"),
   onAssistantMessage: () => undefined,
+  onReasoning: () => undefined,
   onUserMessage: () => undefined,
   onActivity: () => undefined,
   onTitle: () => undefined,
   onContextWindow: () => undefined,
+  onPromptCache: () => undefined,
   onModel: (label, effort) =>
     console.log("model:", label, effort ? `effort ${effort.value} [${effort.choices.join(",")}]` : "no effort"),
   onNote: (note) => console.log("note:", note),

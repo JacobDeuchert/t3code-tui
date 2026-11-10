@@ -22,8 +22,18 @@ export interface NetEvents {
    * `runningSince` (ISO) is the running turn's server-side start time.
    */
   onState: (state: ThreadState, detail?: string, runningSince?: string) => void;
+  /**
+   * Background work the thread left running (open shells, monitors, subagents),
+   * e.g. "1 subagent, 2 shells"; undefined when none.
+   */
+  onBackgroundWork: (summary: string | undefined) => void;
   /** Assistant output. Streaming=true content is a delta to append; false replaces. */
   onAssistantMessage: (messageId: string, content: string, streaming: boolean) => void;
+  /**
+   * Live reasoning (full text so far) for item `key`. Only sent for live
+   * updates, never when replaying history.
+   */
+  onReasoning: (key: string, text: string) => void;
   /** A user message (echoed from the event stream, e.g. history or another client). */
   onUserMessage: (messageId: string, content: string) => void;
   /**
@@ -43,6 +53,11 @@ export interface NetEvents {
   onTitle: (title: string) => void;
   /** Latest provider context-window usage (from provider-turn token usage). */
   onContextWindow: (usedTokens: number, maxTokens?: number) => void;
+  /**
+   * When the latest turn's prompt cache goes cold (epoch ms); undefined when
+   * unknown. `estimated` unless the server stated the expiry itself.
+   */
+  onPromptCache: (expiresAt: number | undefined, estimated: boolean) => void;
   /**
    * Model + reasoning effort the next prompt will use. `effort` is undefined
    * when the model has no effort setting.
@@ -65,12 +80,42 @@ export interface EffortState {
   stated: string | undefined;
 }
 
+/** Config fallback for providers that report no prompt-cache lifetime; ms or undefined. */
+export type PromptCacheTtlLookup = (key: {
+  readonly model: string | undefined;
+  readonly instanceId: string;
+  readonly driver: string;
+}) => number | undefined;
+
 export interface ModelChoice {
   /** Provider instance id — the stable routing key. */
   instanceId: string;
   model: string;
   /** Display label, e.g. "claude-code / opus". */
   label: string;
+}
+
+/** A `[[favorites]]` entry from config: provider instance + model + optional effort. */
+export interface Favorite {
+  instanceId: string;
+  model: string;
+  effort?: string;
+  label?: string;
+}
+
+/** One row of the `/model` picker. */
+export interface ModelCandidate {
+  favorite: Favorite;
+  /** The favorite's label, else the server's "Provider / Model". */
+  label: string;
+  /** Effort the favorite applies, if any. */
+  effort: string | undefined;
+  /** Already what the next prompt uses. */
+  current: boolean;
+  /** Can't apply to this thread (e.g. no provider handoff); picking it starts a new thread. */
+  needsNewThread?: string;
+  /** Can't be used at all (unknown provider/model, provider disabled, …). */
+  unavailable?: string;
 }
 
 /** One row of the resume picker. */
@@ -102,19 +147,40 @@ export interface ConnectOptions {
   modelChoice?: ModelChoice;
   /** Initial reasoning effort (e.g. "high") for the next prompt; ignored if the model lacks one. */
   effort?: string;
+  /** Prompt-cache lifetime for providers that don't report one. */
+  promptCacheTtl?: PromptCacheTtlLookup;
   /** Internal diagnostics mode: subscribe/read config only; never resolve or create a project. */
   readOnly?: boolean;
 }
 
+/** An image to upload with a prompt. */
+export interface PromptImage {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** `data:<mimeType>;base64,…` */
+  dataUrl: string;
+}
+
 export interface Session {
   /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread). */
-  sendPrompt: (text: string) => void;
+  sendPrompt: (text: string, images?: readonly PromptImage[]) => void;
   /** Other live threads of this session's project, most recent first. */
   listThreads: () => ThreadCandidate[];
   /** Detach from the current thread (it keeps running) and attach to another. */
   switchThread: (id: string) => void;
-  /** Detach and start a draft; the next prompt creates a new thread. */
-  newThread: () => void;
+  /**
+   * Detach and start a draft; the next prompt creates a new thread. With a
+   * favorite, the draft launches with it instead of the configured model.
+   */
+  newThread: (favorite?: Favorite) => void;
+  /** `favorites` as picker rows, checked against the server and this thread. */
+  modelCandidates: (favorites: readonly Favorite[]) => ModelCandidate[];
+  /**
+   * Use `favorite` from the next prompt on. Callers check `modelCandidates`
+   * first: an unavailable or needs-new-thread favorite is refused with a note.
+   */
+  setModel: (favorite: Favorite) => void;
   /** Advance the reasoning effort for the next prompt (wraps around). */
   cycleEffort: () => void;
   /** Interrupt the running turn. */
@@ -123,4 +189,6 @@ export interface Session {
   close: () => Promise<void>;
   /** True once the thread exists on the server (false while drafting). */
   hasThread: () => boolean;
+  /** The attached thread; undefined while drafting. */
+  currentThread: () => { id: string; title: string } | undefined;
 }

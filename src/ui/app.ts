@@ -3,17 +3,21 @@ import {
   Editor,
   isKeyRelease,
   type KeyId,
+  Loader,
   Markdown,
   matchesKey,
   ProcessTerminal,
+  type SelectItem,
   Text,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
 import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
 import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
-import type { ActivityGroup, ThreadCandidate } from "../net/types.js";
-import { ThreadPicker } from "./threadPicker.js";
+import { ThinkingLine } from "./thinking.js";
+import type { ActivityGroup, ModelCandidate, PromptImage, ThreadCandidate } from "../net/types.js";
+import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
+import { modelItems, Picker, threadItems } from "./picker.js";
 import { parseSlashCommand, SlashCommandProvider, type SlashCommandName } from "./commands.js";
 
 export type SessionState =
@@ -25,7 +29,8 @@ export type SessionState =
   | "disconnected";
 
 export interface AppHandlers {
-  onSubmit: (text: string) => void;
+  /** `images` are those whose `[Image #n]` marker is still in the text, in order. */
+  onSubmit: (text: string, images: PromptImage[]) => void;
   onInterrupt: () => void;
   onCycleEffort: () => void;
   /** A submitted prompt that was exactly a known slash command. */
@@ -45,6 +50,9 @@ const STATE_LABEL: Record<SessionState, string> = {
 };
 
 const DOUBLE_CTRL_C_MS = 1500;
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+const IMAGE_MARKER = /\[Image #(\d+)\]/g;
 
 function formatTokens(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
@@ -63,6 +71,15 @@ function formatElapsed(ms: number): string {
   return `${s}s`;
 }
 
+/** "4:05" / "1:02:05" — a clock that counts down without changing width every minute. */
+function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
 function colorDiffLine(line: string): string {
   if (line.startsWith("+")) return colors.diffAdd(line);
   if (line.startsWith("-")) return colors.diffDel(line);
@@ -77,9 +94,11 @@ export class App {
   private tui: TuiMainScreen;
   private statusLine = new Text("");
   private editor: Editor;
-  /** What sits above the status line: the prompt editor, or the resume picker. */
+  /** What sits above the status line: the prompt editor, or a picker. */
   private input: Component;
   private modelLabel = "";
+  /** Git branch of the working directory; undefined outside a repo. */
+  private branch: string | undefined;
   /** Undefined until known; null when the model has no effort setting. */
   private effort: string | null | undefined;
   private state: SessionState = "connecting";
@@ -93,9 +112,19 @@ export class App {
   private lastBlock: Parameters<TuiMainScreen["addChild"]>[0] | undefined;
   private runningSince: number | undefined;
   private runningTimer: NodeJS.Timeout | undefined;
+  private backgroundWork: string | undefined;
+  /** Spinner above the input while a turn runs; replaces the status-line state. */
+  private spinner: Loader | undefined;
+  /** Latest reasoning above the spinner; mounted only while a turn runs and it has text. */
+  private thinking = new ThinkingLine();
   private contextWindow: { used: number; max?: number } | undefined;
+  private promptCache: { expiresAt: number; estimated: boolean } | undefined;
+  /** Ticks the cache countdown; runs only while the cache is hot. */
+  private promptCacheTimer: NodeJS.Timeout | undefined;
   private handlers: AppHandlers;
   private keyActions = new Map<KeyId, string>();
+  /** Images attached to the prompt being composed, by marker number. */
+  private images = new Map<number, PromptImage>();
 
   constructor(handlers: AppHandlers) {
     this.handlers = handlers;
@@ -106,9 +135,10 @@ export class App {
       if (trimmed.length === 0) return;
       this.editor.setText("");
       this.editor.addToHistory(trimmed);
+      const images = this.takeImages(trimmed);
       const command = parseSlashCommand(trimmed);
       if (command) handlers.onCommand(command);
-      else handlers.onSubmit(trimmed);
+      else handlers.onSubmit(trimmed, images);
     };
     this.editor.setAutocompleteProvider(new SlashCommandProvider());
 
@@ -138,11 +168,19 @@ export class App {
       clearInterval(this.runningTimer);
       this.runningTimer = undefined;
     }
+    this.stopPromptCacheTimer();
+    this.spinner?.stop();
     this.tui.stop();
   }
 
   setTitle(title: string): void {
     this.tui.terminal.setTitle(title);
+  }
+
+  setBranch(branch: string | undefined): void {
+    if (branch === this.branch) return;
+    this.branch = branch;
+    this.renderStatus();
   }
 
   setModelLabel(label: string): void {
@@ -156,8 +194,20 @@ export class App {
     this.renderStatus();
   }
 
+  /** Work the thread left running ("1 subagent, 2 shells"); undefined hides it. */
+  setBackgroundWork(summary: string | undefined): void {
+    this.backgroundWork = summary;
+    this.renderStatus();
+  }
+
   setContextWindow(usedTokens: number, maxTokens?: number): void {
     this.contextWindow = maxTokens === undefined ? { used: usedTokens } : { used: usedTokens, max: maxTokens };
+    this.renderStatus();
+  }
+
+  /** Epoch ms the prompt cache goes cold; undefined hides it. */
+  setPromptCache(expiresAt: number | undefined, estimated: boolean): void {
+    this.promptCache = expiresAt === undefined ? undefined : { expiresAt, estimated };
     this.renderStatus();
   }
 
@@ -168,14 +218,43 @@ export class App {
       // Keep an earlier local start if the server hasn't stamped the turn yet.
       this.runningSince = Number.isFinite(parsed) ? parsed : (this.runningSince ?? Date.now());
       this.runningTimer ??= setInterval(() => this.renderStatus(), 1000);
+      if (!this.spinner) {
+        this.spinner = new Loader(this.tui, colors.accent, (s) => s, "");
+        this.mountBottom();
+      }
     } else {
       this.runningSince = undefined;
       if (this.runningTimer) {
         clearInterval(this.runningTimer);
         this.runningTimer = undefined;
       }
+      if (this.spinner) {
+        this.spinner.stop();
+        this.tui.removeChild(this.spinner);
+        this.spinner = undefined;
+      }
+      this.clearThinking();
     }
     this.renderStatus();
+  }
+
+  /**
+   * Live reasoning for item `key` (full text so far). Shown only while a turn
+   * runs and dropped when it ends, so thinking never lands in scrollback.
+   */
+  setThinking(key: string, text: string): void {
+    if (this.state !== "running" && this.state !== "blocked") return;
+    const wasEmpty = this.thinking.isEmpty();
+    if (!this.thinking.update(key, text)) return;
+    if (wasEmpty) this.mountBottom();
+    else this.tui.requestRender();
+  }
+
+  private clearThinking(): void {
+    if (this.thinking.isEmpty()) return;
+    this.tui.removeChild(this.thinking);
+    this.thinking = new ThinkingLine();
+    this.tui.requestRender();
   }
 
   getState(): SessionState {
@@ -247,12 +326,23 @@ export class App {
    * Resolves undefined on cancel, with the prompt back in place.
    */
   pickThread(candidates: readonly ThreadCandidate[]): Promise<string | undefined> {
+    return this.pick("Resume a thread", threadItems(candidates));
+  }
+
+  /** `/model` picker over the favorites; resolves undefined on cancel. */
+  async pickModel(candidates: readonly ModelCandidate[]): Promise<ModelCandidate | undefined> {
+    const index = await this.pick("Switch model", modelItems(candidates));
+    return index === undefined ? undefined : candidates[Number(index)];
+  }
+
+  /** Show a picker in place of the prompt; the prompt comes back either way. */
+  private pick(header: string, items: readonly SelectItem[]): Promise<string | undefined> {
     return new Promise((resolve) => {
-      const done = (id: string | undefined) => {
+      const done = (value: string | undefined) => {
         this.swapInput(this.editor);
-        resolve(id);
+        resolve(value);
       };
-      this.swapInput(new ThreadPicker(candidates, done, () => done(undefined)));
+      this.swapInput(new Picker(header, items, done, () => done(undefined)));
     });
   }
 
@@ -267,12 +357,47 @@ export class App {
     this.groups.clear();
     this.openGroup = undefined;
     this.lastBlock = undefined;
+    this.thinking = new ThinkingLine();
     this.contextWindow = undefined;
-    this.tui.addChild(this.input);
-    this.tui.addChild(this.statusLine);
+    this.promptCache = undefined;
+    this.mountBottom();
     this.tui.setFocus(this.input);
     this.renderStatus();
     this.tui.requestRender(true);
+  }
+
+  /** Live session rows for `/status`: model, effort, state, context. */
+  statusRows(): [string, string][] {
+    const rows: [string, string][] = [];
+    if (this.modelLabel) rows.push(["model", this.modelLabel]);
+    if (this.effort !== undefined) rows.push(["effort", this.effort ?? "n/a"]);
+    const elapsed =
+      this.state === "running" && this.runningSince !== undefined
+        ? " " + dim(formatElapsed(Date.now() - this.runningSince))
+        : "";
+    rows.push(["state", STATE_LABEL[this.state] + elapsed]);
+    if (this.backgroundWork) rows.push(["background", this.backgroundWork]);
+    if (this.contextWindow) {
+      const { used, max } = this.contextWindow;
+      rows.push([
+        "context",
+        max
+          ? `${formatTokens(used)} / ${formatTokens(max)} tokens (${Math.round((used / max) * 100)}%)`
+          : `${formatTokens(used)} tokens`,
+      ]);
+    }
+    if (this.promptCache) {
+      const { expiresAt, estimated } = this.promptCache;
+      const left = expiresAt - Date.now();
+      const note = estimated ? dim(" (estimated)") : "";
+      rows.push([
+        "prompt cache",
+        (left > 0
+          ? `hot, ${formatElapsed(left)} left`
+          : `cold for ${formatElapsed(-left)}`) + note,
+      ]);
+    }
+    return rows;
   }
 
   /** Start screen: a one-time box at the top of the transcript. */
@@ -290,6 +415,8 @@ export class App {
 
   /** Streaming assistant output: deltas append, non-streaming replaces. */
   assistantMessage(messageId: string, content: string, streaming: boolean): void {
+    // The reply now says what's going on; stale reasoning would only distract.
+    this.clearThinking();
     let entry = this.assistant.get(messageId);
     if (!entry) {
       entry = { md: new Markdown("", 0, 1, markdownTheme), text: "" };
@@ -302,37 +429,51 @@ export class App {
   }
 
   private addBlock(component: Parameters<TuiMainScreen["addChild"]>[0]): void {
-    // Keep order: transcript blocks precede the input (editor/picker) + status line.
-    this.tui.removeChild(this.input);
-    this.tui.removeChild(this.statusLine);
+    // Keep order: transcript blocks precede the spinner, input (editor/picker) + status line.
+    this.unmountBottom();
     this.tui.addChild(component);
     this.lastBlock = component;
+    this.mountBottom();
+  }
+
+  private swapInput(next: Component): void {
+    this.unmountBottom();
+    this.input = next;
+    this.mountBottom();
+    this.tui.setFocus(next);
+  }
+
+  private unmountBottom(): void {
+    this.tui.removeChild(this.thinking);
+    if (this.spinner) this.tui.removeChild(this.spinner);
+    this.tui.removeChild(this.input);
+    this.tui.removeChild(this.statusLine);
+  }
+
+  /** (Re)append the bottom stack: thinking + spinner (while running), input, status line. */
+  private mountBottom(): void {
+    this.unmountBottom();
+    if (!this.thinking.isEmpty()) this.tui.addChild(this.thinking);
+    if (this.spinner) this.tui.addChild(this.spinner);
     this.tui.addChild(this.input);
     this.tui.addChild(this.statusLine);
     this.tui.requestRender();
   }
 
-  private swapInput(next: Component): void {
-    this.tui.removeChild(this.input);
-    this.tui.removeChild(this.statusLine);
-    this.input = next;
-    this.tui.addChild(next);
-    this.tui.addChild(this.statusLine);
-    this.tui.setFocus(next);
-    this.tui.requestRender();
-  }
-
   private renderStatus(): void {
-    const model = this.modelLabel ? dim(this.modelLabel) + dim("  ·  ") : "";
-    const effort =
-      this.effort === undefined
-        ? ""
-        : dim("effort ") + (this.effort === null ? dim("n/a") : colors.accent(this.effort)) + dim("  ·  ");
-    const timer =
-      this.state === "running" && this.runningSince !== undefined
-        ? " " + dim(formatElapsed(Date.now() - this.runningSince))
-        : "";
-    let context = "";
+    const parts: string[] = [];
+    if (this.branch) parts.push(colors.accent("⎇ ") + dim(this.branch));
+    // "Provider / model: effort"; models without an effort setting show no suffix.
+    const effort = this.effort ? dim(": ") + colors.accent(this.effort) : "";
+    if (this.modelLabel) parts.push(dim(this.modelLabel) + effort);
+    // While running, the spinner above the input carries the state.
+    if (this.spinner) {
+      const elapsed = this.runningSince !== undefined ? formatElapsed(Date.now() - this.runningSince) + " · " : "";
+      this.spinner.setMessage(colors.accent("Working…") + " " + dim(`(${elapsed}esc to interrupt)`));
+    } else if (this.state !== "ready") {
+      parts.push(STATE_LABEL[this.state]);
+    }
+    if (this.backgroundWork) parts.push(colors.accent("⚙ ") + dim(this.backgroundWork));
     if (this.contextWindow) {
       const { used, max } = this.contextWindow;
       const pct = max ? Math.round((used / max) * 100) : undefined;
@@ -340,15 +481,90 @@ export class App {
         ? `${formatTokens(used)}/${formatTokens(max)} ${pct}%`
         : `${formatTokens(used)} tokens`;
       const color = pct !== undefined && pct >= 80 ? colors.warn : dim;
-      context = dim("  ·  ") + color(text);
+      parts.push(color(text));
     }
-    this.statusLine.setText(`${model}${effort}${STATE_LABEL[this.state]}${timer}${context}`);
+    // A running turn keeps the cache warm; the countdown restarts when it reports usage.
+    const cacheLeft = this.promptCache ? this.promptCache.expiresAt - Date.now() : undefined;
+    if (cacheLeft !== undefined && !this.spinner) {
+      const prefix = this.promptCache!.estimated ? "cache ~" : "cache ";
+      parts.push(
+        cacheLeft <= 0
+          ? dim("cache ") + colors.error("Cold")
+          : (cacheLeft < 60_000 ? colors.warn : dim)(prefix + formatCountdown(cacheLeft)),
+      );
+    }
+    if (cacheLeft !== undefined && cacheLeft > 0) {
+      this.promptCacheTimer ??= setInterval(() => this.renderStatus(), 1000);
+    } else {
+      this.stopPromptCacheTimer();
+    }
+    this.statusLine.setText(parts.join(dim("  ·  ")));
     this.tui.requestRender();
+  }
+
+  private attachImage(image: PromptImage): void {
+    const n = Math.max(0, ...this.images.keys()) + 1;
+    this.images.set(n, image);
+    this.editor.insertTextAtCursor(`[Image #${n}] `);
+    this.tui.requestRender();
+  }
+
+  /** Images still referenced by `text`; clears the attachment list. */
+  private takeImages(text: string): PromptImage[] {
+    const used = new Set<number>();
+    for (const match of text.matchAll(IMAGE_MARKER)) used.add(Number(match[1]));
+    const images = [...used].flatMap((n) => this.images.get(n) ?? []);
+    this.images.clear();
+    return images;
+  }
+
+  private pasteImageFile(file: string, text: string): void {
+    loadImageFile(file).then(
+      (image) => this.attachImage(image),
+      (error: unknown) => {
+        this.addNote(`not attached: ${error instanceof Error ? error.message : String(error)}`);
+        this.editor.insertTextAtCursor(text);
+        this.tui.requestRender();
+      },
+    );
+  }
+
+  private pasteClipboardImage(): void {
+    readClipboardImage().then(
+      (image) => (image ? this.attachImage(image) : this.addNote("no image on the clipboard")),
+      (error: unknown) => this.addNote(error instanceof Error ? error.message : String(error)),
+    );
+  }
+
+  private stopPromptCacheTimer(): void {
+    if (this.promptCacheTimer) {
+      clearInterval(this.promptCacheTimer);
+      this.promptCacheTimer = undefined;
+    }
   }
 
   private onGlobalInput(data: string): { consume?: boolean } | undefined {
     // Kitty protocol delivers release/repeat events too; only act on presses.
     if (isKeyRelease(data)) return undefined;
+    // Pasted image paths (herdr --remote's clipboard bridge, file drops) become attachments.
+    if (this.input === this.editor && data.startsWith(PASTE_START) && data.endsWith(PASTE_END)) {
+      const text = data.slice(PASTE_START.length, -PASTE_END.length);
+      // The terminal's own paste (Ctrl+Shift+V) sends an empty paste when the
+      // clipboard holds only an image; fetch that image ourselves.
+      if (text.length === 0) {
+        this.pasteClipboardImage();
+        return { consume: true };
+      }
+      const file = imagePathFromPaste(text);
+      if (file) {
+        this.pasteImageFile(file, text);
+        return { consume: true };
+      }
+    }
+    if ((matchesKey(data, "ctrl+v") || matchesKey(data, "ctrl+shift+v")) && this.input === this.editor) {
+      this.pasteClipboardImage();
+      return { consume: true };
+    }
     if (matchesKey(data, "escape") && this.state === "running") {
       this.handlers.onInterrupt();
       return { consume: true };
@@ -366,6 +582,7 @@ export class App {
       const now = Date.now();
       if (this.editor.getText().length > 0) {
         this.editor.setText("");
+        this.images.clear();
         // Consumed input doesn't trigger a render; without this the text stays visible.
         this.tui.requestRender();
         this.lastCtrlC = now;

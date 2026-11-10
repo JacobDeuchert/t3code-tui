@@ -35,22 +35,37 @@ import {
   mergeShellSnapshotProjects,
 } from "../../vendor/t3code/client-runtime/shellReducer.js";
 import {
+  ACTIVE_RUN_STATUSES,
   deriveThreadState,
+  summarizeBackgroundWork,
+  favoriteUnavailableReason,
   findProjectForWorkspace,
   findThreadById,
+  modelChangeBlockReason,
   modelLabel,
   nextEffort,
   normalizeWorkspacePath,
+  promptCacheExpiry,
   resolveEffort,
   resolveModel,
+  runtimeModeFor,
   threadActivityMs,
   threadsForProject,
+  threadSupportsProviderHandoff,
   truncateThreadTitle,
   withOption,
   type SelectionInput,
 } from "./logic.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
-import type { ConnectOptions, NetEvents, Session } from "./types.js";
+import { PersistChatAttachmentsResult } from "../../vendor/t3code/contracts/chatAttachment.js";
+import type {
+  ConnectOptions,
+  Favorite,
+  ModelCandidate,
+  ModelChoice,
+  NetEvents,
+  Session,
+} from "./types.js";
 import { turnItemToWorkLogLine } from "./worklog.js";
 
 const CREDENTIAL_ERROR =
@@ -62,17 +77,27 @@ interface Commands {
   dispatch: Dispatch;
   launchThread: (input: LaunchThreadInput) => Promise<unknown>;
   createProject: (input: CreateProjectInput) => Promise<unknown>;
+  persistAttachments: (input: PersistAttachmentsInput) => Promise<PersistAttachmentsResult>;
 }
 
 type LaunchThreadInput = Parameters<
   RpcClient.FromGroup<typeof TuiRpcGroup>["orchestration.launchThread"]
 >[0];
 type CreateProjectInput = Parameters<RpcClient.FromGroup<typeof TuiRpcGroup>["projects.mutate"]>[0];
+type PersistAttachmentsInput = Parameters<
+  RpcClient.FromGroup<typeof TuiRpcGroup>["assets.persistChatAttachments"]
+>[0];
+type PersistAttachmentsResult = typeof PersistChatAttachmentsResult.Type;
 
 /** The protocol has no CLI source; "web" is the generic user-facing client. */
 const CREATION_SOURCE = "web" as const;
 
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
+function sameModel(
+  a: { readonly instanceId: string; readonly model: string },
+  b: { readonly instanceId: string; readonly model: string },
+): boolean {
+  return a.instanceId === b.instanceId && a.model === b.model;
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -160,10 +185,15 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let config: TuiServerConfig | undefined;
   let generation = 0;
   let lastStateKey: string | undefined;
+  let lastBackgroundWork: string | undefined;
   let lastTitle: string | undefined;
   let lastModelKey: string | undefined;
   /** User-chosen effort not yet stored on the thread; cleared once the server echoes it. */
   let effortOverride = opts.effort;
+  /** Model a draft launches with: the configured one, or a `/model` pick. */
+  let draftChoice: ModelChoice | undefined = opts.modelChoice;
+  /** `/model` pick for an existing thread, sent with the next prompt; cleared once echoed. */
+  let modelOverride: { readonly instanceId: string; readonly model: string } | undefined;
   const ownMessageIds = new Set<string>();
   const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
@@ -203,12 +233,15 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
 
   /** Model the next prompt uses: the thread's, or what a draft would launch with. */
   const currentSelection = (): SelectionInput | undefined => {
-    if (threadId !== undefined) return shellThread()?.modelSelection;
+    if (threadId !== undefined) {
+      // A new model starts from its own defaults; the pending effort rides on top.
+      return modelOverride ?? shellThread()?.modelSelection;
+    }
     // Before the project is known the project default can't be applied yet.
     if (!config || (!project && !opts.readOnly)) return undefined;
-    const resolved = resolveModel(opts.modelChoice, project?.defaultModelSelection, config);
+    const resolved = resolveModel(draftChoice, project?.defaultModelSelection, config);
     if (!resolved) return undefined;
-    const fromProject = !opts.modelChoice ? project?.defaultModelSelection?.options : undefined;
+    const fromProject = !draftChoice ? project?.defaultModelSelection?.options : undefined;
     return { instanceId: resolved.instanceId, model: resolved.model, options: fromProject };
   };
 
@@ -216,6 +249,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     config && selection ? resolveEffort(config, selection, effortOverride) : undefined;
 
   const emitModel = () => {
+    const stored = shellThread()?.modelSelection;
+    if (modelOverride && stored && sameModel(stored, modelOverride)) modelOverride = undefined;
     const selection = currentSelection();
     if (!config || !selection) return;
     const effort = currentEffort(selection);
@@ -241,12 +276,19 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     emitModel();
     const shell = shellThread();
     if (!shell) return;
+    emitBackgroundWork(summarizeBackgroundWork(shell.pendingBackgroundTasks ?? []));
     const derived = deriveThreadState(shell);
     // Shell deltas arrive for every thread in the environment; only report changes.
     const key = [derived.state, derived.detail, derived.runningSince].join("\u001f");
     if (key === lastStateKey) return;
     lastStateKey = key;
     events.onState(derived.state, derived.detail, derived.runningSince);
+  };
+
+  const emitBackgroundWork = (summary: string | undefined) => {
+    if (summary === lastBackgroundWork) return;
+    lastBackgroundWork = summary;
+    events.onBackgroundWork(summary);
   };
 
   /** Forget everything about the current thread (before switching or drafting). */
@@ -258,9 +300,55 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     ownMessageIds.clear();
     renderedUserMessages.clear();
     lastStateKey = undefined;
+    emitBackgroundWork(undefined);
     lastTitle = undefined;
     lastModelKey = undefined;
     effortOverride = undefined;
+    modelOverride = undefined;
+  };
+
+  /** Effort to use with `next`: the favorite's, else the current one if `next` offers it. */
+  const effortFor = (favorite: Favorite, next: SelectionInput): string | undefined => {
+    if (favorite.effort !== undefined || !config) return favorite.effort;
+    const current = currentEffort(currentSelection())?.value;
+    if (current === undefined) return undefined;
+    return resolveEffort(config, next, current)?.value === current ? current : undefined;
+  };
+
+  const favoriteLabel = (favorite: Favorite, serverConfig: TuiServerConfig) =>
+    favorite.label ?? modelLabel(serverConfig, favorite.instanceId, favorite.model);
+
+  const modelCandidates = (favorites: readonly Favorite[]): ModelCandidate[] => {
+    if (!config) return [];
+    const serverConfig = config;
+    const selection = currentSelection();
+    const effort = currentEffort(selection)?.value;
+    const stored = shellThread()?.modelSelection;
+    const started = threadId !== undefined && (projection?.runs.length ?? 1) > 0;
+    const supportsProviderHandoff = threadSupportsProviderHandoff(projection);
+    return favorites.map((favorite) => {
+      const unavailable = favoriteUnavailableReason(serverConfig, favorite);
+      const needsNewThread =
+        !unavailable && started && stored
+          ? modelChangeBlockReason({
+              config: serverConfig,
+              current: stored,
+              next: favorite,
+              supportsProviderHandoff,
+            })
+          : undefined;
+      return {
+        favorite,
+        label: favoriteLabel(favorite, serverConfig),
+        effort: favorite.effort,
+        current:
+          selection !== undefined &&
+          sameModel(selection, favorite) &&
+          (favorite.effort === undefined || favorite.effort === effort),
+        ...(unavailable ? { unavailable } : {}),
+        ...(needsNewThread ? { needsNewThread } : {}),
+      };
+    });
   };
 
   const toCandidate = (thread: OrchestrationV2ThreadShell, serverConfig: TuiServerConfig) => ({
@@ -298,12 +386,25 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
 
   const emitContextWindow = (turn: OrchestrationV2ProviderTurn | undefined) => {
     const usage = turn?.tokenUsage;
-    if (!usage) return;
+    if (!turn || !usage) return;
     events.onContextWindow(usage.usedTokens, usage.maxTokens ?? undefined);
+    const expiry =
+      projection &&
+      promptCacheExpiry({
+        turn,
+        turns: projection.providerTurns,
+        providerThreads: projection.providerThreads,
+        runs: projection.runs,
+        configuredTtl: opts.promptCacheTtl,
+      });
+    events.onPromptCache(expiry?.expiresAt, expiry?.estimated ?? true);
   };
 
-  /** Render (or update in place) one timeline row. Idempotent per item. */
-  const renderTurnItem = (item: OrchestrationV2TurnItem) => {
+  /**
+   * Render (or update in place) one timeline row. Idempotent per item.
+   * `live` is false while replaying a snapshot, whose reasoning is history.
+   */
+  const renderTurnItem = (item: OrchestrationV2TurnItem, live: boolean) => {
     // Nested rows (e.g. a subagent's own tool calls) stay behind their parent line.
     if (item.parentItemId !== null) return;
     switch (item.type) {
@@ -315,6 +416,9 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       case "assistant_message":
         // Items carry the full text so far; the UI replaces rather than appends.
         if (item.text.length > 0) events.onAssistantMessage(item.messageId, item.text, false);
+        return;
+      case "reasoning":
+        if (live) events.onReasoning(item.id, item.text);
         return;
       default: {
         const workLogLine = turnItemToWorkLogLine(item);
@@ -342,7 +446,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       threadSequence = item.snapshotSequence;
       emitTitle(projection.thread.title);
       const rows = [...projection.visibleTurnItems].sort((a, b) => a.position - b.position);
-      for (const row of rows) renderTurnItem(row.item);
+      for (const row of rows) renderTurnItem(row.item, false);
       let latestUsage: OrchestrationV2ProviderTurn | undefined;
       for (const turn of projection.providerTurns) {
         const updatedAt = turn.tokenUsage?.updatedAt;
@@ -361,7 +465,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     projection = next;
     if (event.type === "turn-item.updated") {
       const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
-      if (visible) renderTurnItem(event.payload);
+      if (visible) renderTurnItem(event.payload, true);
     } else if (event.type === "provider-turn.updated") {
       emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id));
     }
@@ -410,6 +514,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         dispatch: (command) => Effect.runPromise(client["orchestration.dispatchCommand"](command)),
         launchThread: (input) => Effect.runPromise(client["orchestration.launchThread"](input)),
         createProject: (input) => Effect.runPromise(client["projects.mutate"](input)),
+        persistAttachments: (input) =>
+          Effect.runPromise(client["assets.persistChatAttachments"](input)),
       };
       activeCommands = commands;
       activeSubscribeThread = (id) => {
@@ -470,27 +576,35 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           project = projects.find((item) => item.id === thread.projectId);
           if (!project) throw new Error(`project of thread ${thread.id} not found`);
           threadId = thread.id;
-        } else if (opts.continueThread || opts.pickThread) {
-          // Resuming never creates a project for the directory.
+        } else if (opts.pickThread) {
+          // Picking never creates a project for the directory.
           project = findProjectForWorkspace(projects, cwdCandidates);
           const candidates = project ? threadsForProject(threads, project.id) : [];
           if (candidates.length === 0) {
             throw new Error("no threads for this directory — start one with plain t3t");
           }
           const pick = opts.pickThread;
-          if (pick) {
-            const serverConfig = config;
-            const rows = candidates.map((thread) => toCandidate(thread, serverConfig));
-            const chosen = yield* Effect.promise(() => pick(rows));
-            threadId = findThreadById(candidates, chosen).id;
-          } else {
-            threadId = candidates[0]!.id;
-          }
+          const serverConfig = config;
+          const rows = candidates.map((thread) => toCandidate(thread, serverConfig));
+          const chosen = yield* Effect.promise(() => pick(rows));
+          threadId = findThreadById(candidates, chosen).id;
         } else {
-          project = yield* Effect.tryPromise({
-            try: () => ensureProject(commands),
-            catch: (error) => error,
-          });
+          const existing = opts.continueThread
+            ? findProjectForWorkspace(projects, cwdCandidates)
+            : undefined;
+          const latest = existing ? threadsForProject(threads, existing.id)[0] : undefined;
+          if (latest) {
+            project = existing;
+            threadId = latest.id;
+          } else {
+            if (opts.continueThread) {
+              events.onNote("no previous thread in this directory — starting a new one");
+            }
+            project = yield* Effect.tryPromise({
+              try: () => ensureProject(commands),
+              catch: (error) => error,
+            });
+          }
         }
       }
 
@@ -568,17 +682,30 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
 
   return {
     hasThread: () => threadId !== undefined,
-    sendPrompt: (text) => {
+    currentThread: () =>
+      threadId === undefined ? undefined : { id: threadId, title: shellThread()?.title ?? "" },
+    sendPrompt: (text, images = []) => {
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot send prompts");
         const commands = activeCommands;
         if (!commands) throw new Error("not connected — prompt was not sent");
         if (!project || !config) throw new Error("session is not ready to send prompts");
         const messageId = MessageId.make(randomUUID());
+        // Images are stored server-side first; the message then references them.
+        const persistImages = async (target: ThreadId) =>
+          images.length === 0
+            ? []
+            : (
+                await commands.persistAttachments({
+                  threadId: target,
+                  messageId,
+                  attachments: images.map((image) => ({ type: "image" as const, ...image })),
+                })
+              ).attachments;
         ownMessageIds.add(messageId);
         try {
           if (threadId === undefined) {
-            const selected = resolveModel(opts.modelChoice, project.defaultModelSelection, config);
+            const selected = resolveModel(draftChoice, project.defaultModelSelection, config);
             if (!selected) {
               throw new Error("no model available — pass --instance <id> --model <model>");
             }
@@ -602,28 +729,40 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
                 model: selected.model,
                 ...(options ? { options } : {}),
               },
-              runtimeMode: "full-access",
+              runtimeMode: runtimeModeFor(config, selected.instanceId),
               interactionMode: "default",
               workspaceStrategy: { type: "root" },
-              initialMessage: { messageId, text, attachments: [] },
+              initialMessage: { messageId, text, attachments: await persistImages(id) },
             });
             threadId = id;
             activeSubscribeThread?.(id);
             emitShellState();
             return;
           }
-          // Effort travels per message; the server stores it on the thread.
-          const selection = shellThread()?.modelSelection;
+          // Model and effort travel per message; the server stores them on the
+          // thread and hands the context over when the provider changes.
+          const stored = shellThread()?.modelSelection;
+          const selection = currentSelection();
           const effort = currentEffort(selection);
-          const modelSelection =
-            selection && effort && effortOverride !== undefined && effort.value !== effort.stated
+          const effortChanged =
+            effort !== undefined && effortOverride !== undefined && effort.value !== effort.stated;
+          let modelSelection: OrchestrationV2ThreadShell["modelSelection"] | undefined;
+          if (stored && (modelOverride || effortChanged)) {
+            const options = effortChanged
+              ? withOption(selection?.options, effort.optionId, effort.value)
+              : selection?.options;
+            modelSelection = modelOverride
               ? {
-                  ...selection,
-                  options: withOption(selection.options, effort.optionId, effort.value),
+                  instanceId: ProviderInstanceId.make(modelOverride.instanceId),
+                  model: modelOverride.model,
+                  ...(options ? { options } : {}),
                 }
-              : undefined;
+              : { ...stored, ...(options ? { options } : {}) };
+          }
+          // Steering keeps the running turn's model, so a switch waits its turn.
           const serverResolves =
-            config.environment?.capabilities?.serverResolvedCommandContext === true;
+            config.environment?.capabilities?.serverResolvedCommandContext === true &&
+            !(modelOverride && activeRunId() !== undefined);
           await commands.dispatch({
             type: "message.dispatch",
             commandId: CommandId.make(randomUUID()),
@@ -632,7 +771,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
             threadId,
             messageId,
             text,
-            attachments: [],
+            attachments: await persistImages(threadId),
             ...(modelSelection ? { modelSelection } : {}),
             // Mid-run prompts: the server steers or queues per provider capability;
             // older servers get an explicit queue so nothing is interrupted.
@@ -662,12 +801,40 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       activeSubscribeThread?.(thread.id);
       emitShellState();
     },
-    newThread: () => {
+    newThread: (favorite) => {
+      // A fresh draft starts from the configured model and effort again, unless picked.
+      const effort = favorite ? effortFor(favorite, favorite) : opts.effort;
       resetThreadState();
       threadId = undefined;
-      // A fresh draft starts from the configured effort again (--effort / config).
-      effortOverride = opts.effort;
+      draftChoice =
+        favorite && config
+          ? { instanceId: favorite.instanceId, model: favorite.model, label: favoriteLabel(favorite, config) }
+          : opts.modelChoice;
+      effortOverride = effort;
       events.onState("ready");
+      emitModel();
+    },
+    modelCandidates,
+    setModel: (favorite) => {
+      const candidate = modelCandidates([favorite])[0];
+      if (!config || !candidate) {
+        events.onNote("models are not loaded yet");
+        return;
+      }
+      const refused = candidate.unavailable ?? candidate.needsNewThread;
+      if (refused) {
+        events.onNote(`can't switch to ${candidate.label}: ${refused}`);
+        return;
+      }
+      const next = { instanceId: favorite.instanceId, model: favorite.model };
+      effortOverride = effortFor(favorite, next);
+      if (threadId === undefined) {
+        draftChoice = { ...next, label: candidate.label };
+      } else {
+        const stored = shellThread()?.modelSelection;
+        modelOverride = stored && sameModel(stored, next) ? undefined : next;
+        if (modelOverride) events.onNote(`${candidate.label} from your next prompt on`);
+      }
       emitModel();
     },
     cycleEffort: () => {

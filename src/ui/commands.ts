@@ -7,6 +7,8 @@ import {
 export const SLASH_COMMANDS = [
   { name: "resume", description: "Resume a different thread in this folder" },
   { name: "new", description: "Start a new thread in this folder" },
+  { name: "model", description: "Switch to one of your favorite models" },
+  { name: "status", description: "Show connection, thread, model and key bindings" },
 ] as const satisfies readonly SlashCommand[];
 
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];

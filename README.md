@@ -24,7 +24,7 @@ Token gotcha: sessions are signed with a per-data-dir key. If your server runs w
 
 ```sh
 pnpm dev                  # t3t — draft a new thread in this directory's project
-pnpm dev -- -c            # t3t --continue — resume the latest thread for this directory
+pnpm dev -- -c            # t3t --continue — resume the latest thread for this directory (or start one)
 pnpm dev -- --instance claude-code --model claude-opus-5   # explicit harness+model
 pnpm dev -- --server http://localhost:3773                 # server override (env: T3T_SERVER)
 pnpm dev -- --demo        # UI playground, no server needed
@@ -32,6 +32,15 @@ pnpm dev -- --demo        # UI playground, no server needed
 
 Keys: `Enter` send · `Esc` interrupt turn · `Ctrl+C` clear prompt · `Ctrl+C Ctrl+C` quit
 (pure detach — the agent keeps running server-side; `t3t -c` to reattach).
+
+## Images
+
+Pasting the path of a PNG/JPEG/GIF/WebP file (≤10 MiB) attaches it as `[Image #n]`;
+delete the marker to drop it. `Ctrl+Shift+V` (your terminal's paste) or `Ctrl+V`
+attaches the image on the clipboard, read via `wl-paste` (or `xclip` on X11); a VM
+can ship a stand-in `wl-paste` that serves the host's clipboard. Over SSH, attach with `herdr --remote <host>` from your machine: herdr's
+`Ctrl+V` then copies the clipboard image to the host and pastes its path, which the
+TUI picks up. (Plain `ssh` + `herdr` on the host can't reach your clipboard.)
 
 ## Floating panels (herdr)
 
@@ -69,6 +78,58 @@ The TUI passes its own cwd on every open, so panels start where the thread works
 herdr the keys are not bound and a note says so. Pick chords herdr itself does not intercept —
 it sees keys before the pane does.
 
+## Switching models
+
+`/model` picks from your favorites in `config.toml`, each a provider instance + model + optional
+effort:
+
+```toml
+[[favorites]]
+instance = "claudeAgent"
+model = "claude-opus-5"
+effort = "high"          # optional; else keeps the current effort if the model has it
+label = "Opus high"      # optional; else the server's "Provider / Model"
+
+[[favorites]]
+instance = "codex"
+model = "gpt-5.5"
+```
+
+On a draft the pick is what the thread launches with. On a started thread it applies from your
+next prompt on; a prompt sent while a turn runs then queues instead of steering. Switching to
+another provider hands the conversation over when the thread supports it (Claude, Codex);
+favorites that can't apply in place are marked `new thread`, and picking one starts a new thread
+with that model.
+
+New threads start with the first favorite. To start with something else, set a default:
+
+```toml
+[defaultModel]
+instance = "claudeAgent"
+model = "claude-opus-5"
+effort = "high"          # optional
+label = "Opus high"      # optional
+```
+
+`--instance`/`--model` flags win over both; with neither configured the project's default model
+(then the server's) applies.
+
+## Prompt cache countdown
+
+The status line shows how long the provider's prompt cache stays hot (`cache 4:12`) and turns
+to `cache cold` once it expires; `/status` has the details. Claude reports its cache lifetime,
+so it works out of the box. For providers that don't (Codex, …), set one in `config.toml`:
+
+```toml
+[promptCache]
+"gpt-5.5" = "10m"   # model slug
+codex-work = "5m"   # provider instance id
+codex = 300         # driver kind; plain numbers are seconds
+```
+
+The most specific key wins: model, then instance, then driver. Configured or inferred values
+show as `cache ~4:12` because they are estimates.
+
 ## Development
 
 ```sh
@@ -76,6 +137,10 @@ pnpm typecheck
 pnpm test
 pnpm tsx vendor/t3code/sync.ts   # re-vendor from the pinned t3code commit
 ```
+
+`scripts/t3t-dev` runs t3t from this checkout's sources (via tsx, no build) in any directory,
+so changes are live on the next start without rebuilding the nix package. Symlink it onto your
+`PATH` or alias it, e.g. `alias t3d=~/src/github/t3code-tui/scripts/t3t-dev`.
 
 Layout: `src/cli/` args+config · `src/net/` Effect-quarantined server connection ·
 `src/ui/` pi-tui components (no Effect) · `vendor/t3code/` synced upstream slice.

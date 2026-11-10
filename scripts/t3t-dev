@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Run t3t straight from this checkout's sources (tsx, no build), from any
+# directory: edits take effect on the next start without a nix rebuild.
+set -e
+repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+TSX_TSCONFIG_PATH="$repo/tsconfig.json" exec "$repo/node_modules/.bin/tsx" "$repo/src/cli/main.ts" "$@"
