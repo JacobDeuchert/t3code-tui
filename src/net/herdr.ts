@@ -27,12 +27,26 @@ export interface HerdrPanelRequest {
   env?: Record<string, string>;
 }
 
+/** herdr's `PaneAgentState`; it derives `done` itself (idle after unseen work). */
+export type HerdrAgentState = "idle" | "working" | "blocked" | "unknown";
+
+/** Label shown in herdr's sidebar; free-form, herdr's detection enum is not involved. */
+const AGENT_LABEL = "t3code";
+/** Report source: herdr orders reports per source by `seq`. */
+const REPORT_SOURCE = "t3code-tui";
+
 export class HerdrClient {
   private socketPath: string | undefined;
+  private paneId: string | undefined;
   private nextId = 1;
+  private lastSeq = 0;
+  private lastReport: string | undefined;
+  /** Reports are chained so herdr sees them in order; failures never break the chain. */
+  private reportChain: Promise<unknown> = Promise.resolve();
 
   constructor(env: NodeJS.ProcessEnv = process.env) {
     this.socketPath = env.HERDR_SOCKET_PATH;
+    this.paneId = env.HERDR_PANE_ID;
   }
 
   /** False when not running under herdr; callers can skip UI affordances. */
@@ -56,6 +70,59 @@ export class HerdrClient {
       ...(request.env ? { env: request.env } : {}),
       focus: true,
     });
+  }
+
+  /**
+   * Report this pane's agent state for herdr's sidebar/notifications.
+   * `resumeArgv` lets herdr restart the TUI on this thread after a herdr restart.
+   * Duplicate reports are skipped; errors are swallowed (status is best-effort).
+   */
+  reportAgent(state: HerdrAgentState, resumeArgv?: string[]): Promise<void> {
+    const paneId = this.paneId;
+    if (!this.socketPath || !paneId) return Promise.resolve();
+    const key = JSON.stringify([state, resumeArgv]);
+    if (key === this.lastReport) return Promise.resolve();
+    this.lastReport = key;
+    return this.enqueue("pane.report_agent", {
+      pane_id: paneId,
+      source: REPORT_SOURCE,
+      agent: AGENT_LABEL,
+      state,
+      seq: this.nextSeq(),
+      ...(resumeArgv ? { resume_argv: resumeArgv } : {}),
+    });
+  }
+
+  /** Hand the pane back to herdr's own detection (on quit). */
+  releaseAgent(): Promise<void> {
+    const paneId = this.paneId;
+    if (!this.socketPath || !paneId || this.lastReport === undefined) return Promise.resolve();
+    this.lastReport = undefined;
+    return this.enqueue("pane.release_agent", {
+      pane_id: paneId,
+      source: REPORT_SOURCE,
+      agent: AGENT_LABEL,
+      seq: this.nextSeq(),
+    });
+  }
+
+  /**
+   * herdr keeps the last seq per source across our process lifetime (same pane,
+   * `t3t` restarted), so seqs must grow with wall time, not just per process.
+   * Microsecond-ish resolution stays well inside Number.MAX_SAFE_INTEGER.
+   */
+  private nextSeq(): number {
+    this.lastSeq = Math.max(this.lastSeq + 1, Date.now() * 1000);
+    return this.lastSeq;
+  }
+
+  private enqueue(method: string, params: unknown): Promise<void> {
+    const next = this.reportChain.then(() => this.call(method, params)).then(
+      () => undefined,
+      () => undefined,
+    );
+    this.reportChain = next;
+    return next;
   }
 
   /** Send one request and resolve with its `result`; no-op outside herdr. */

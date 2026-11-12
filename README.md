@@ -42,6 +42,14 @@ can ship a stand-in `wl-paste` that serves the host's clipboard. Over SSH, attac
 `Ctrl+V` then copies the clipboard image to the host and pastes its path, which the
 TUI picks up. (Plain `ssh` + `herdr` on the host can't reach your clipboard.)
 
+## Agent status (herdr)
+
+Inside herdr (`HERDR_SOCKET_PATH` + `HERDR_PANE_ID` set) the TUI reports its pane as agent
+`t3code` via `pane.report_agent`: `working` while a turn runs, `blocked` on a pending approval,
+`idle` otherwise (herdr derives `done` itself). Once a thread exists the report carries
+`t3t -r <thread-id>` as resume command, so herdr can reopen the thread after a restart. On quit
+the pane is released back to herdr's own detection.
+
 ## Floating panels (herdr)
 
 Keys in the TUI can open a herdr **plugin pane** — with `placement = "popup"` that is a

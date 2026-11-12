@@ -20,7 +20,7 @@ import type {
   ThreadState,
 } from "../net/types.js";
 import { connect } from "../net/session.js";
-import { HerdrClient } from "../net/herdr.js";
+import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
 
 const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
@@ -44,6 +44,20 @@ keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear pr
 
 function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
   return state;
+}
+
+function herdrStateFromNet(state: ThreadState): HerdrAgentState {
+  switch (state) {
+    case "running":
+      return "working";
+    case "blocked":
+      return "blocked";
+    case "ready":
+    case "error":
+      return "idle";
+    case "disconnected":
+      return "unknown";
+  }
 }
 
 export async function main(): Promise<void> {
@@ -140,6 +154,17 @@ export async function main(): Promise<void> {
   let activeTurn = false;
   const herdr = new HerdrClient();
   // Action ids are just the key strings; the binding carries the rest.
+  let herdrState: HerdrAgentState = "idle";
+  // Tell herdr what this pane is doing; once a thread exists, also how to
+  // reopen it (`t3t -r <id>`) when herdr restores the pane after a restart.
+  const reportToHerdr = (state: HerdrAgentState = herdrState) => {
+    herdrState = state;
+    const threadId = session?.currentThread()?.id;
+    const resumeArgv = threadId
+      ? ["t3t", ...(values.server ? ["--server", values.server] : []), "-r", threadId]
+      : undefined;
+    void herdr.reportAgent(state, resumeArgv);
+  };
   const panelsByKey = new Map<string, PanelBinding>(panels.map((panel) => [panel.key, panel]));
 
   const quit = () => {
@@ -147,7 +172,7 @@ export async function main(): Promise<void> {
       app.stop();
       // Quit must never hang on a wedged socket teardown.
       await Promise.race([
-        session?.close(),
+        Promise.all([session?.close(), herdr.releaseAgent()]),
         new Promise((resolve) => setTimeout(resolve, 2000)),
       ]);
       if (activeTurn) {
@@ -328,6 +353,7 @@ export async function main(): Promise<void> {
       {
         onState: (state, detail, runningSince) => {
           activeTurn = state === "running";
+          reportToHerdr(herdrStateFromNet(state));
           app.setState(stateFromNet(state), runningSince);
           refreshBranch();
           if (detail) app.addNote(detail);
@@ -339,7 +365,11 @@ export async function main(): Promise<void> {
         onUserMessage: (_id, content) => app.addUserMessage(content),
         onActivity: (key, line, tone, body, group) =>
           app.upsertActivity(key, line, tone, body, group),
-        onTitle: (title) => app.setTitle(title),
+        onTitle: (title) => {
+          app.setTitle(title);
+          // A new thread's id first exists around here; refresh the resume argv.
+          reportToHerdr();
+        },
         onContextWindow: (used, max) => app.setContextWindow(used, max),
         onPromptCache: (expiresAt, estimated) => app.setPromptCache(expiresAt, estimated),
         onModel: (label, effort) => {
@@ -349,6 +379,7 @@ export async function main(): Promise<void> {
         onNote: (text) => app.addNote(text),
         onError: (text) => {
           app.setState("error");
+          reportToHerdr("idle");
           app.addErrorNote(text);
         },
       },
@@ -356,6 +387,7 @@ export async function main(): Promise<void> {
     if (!values.resume && !session.hasThread()) {
       app.setState("ready");
     }
+    reportToHerdr();
   } catch (err) {
     app.stop();
     console.error(String(err instanceof Error ? err.message : err));
