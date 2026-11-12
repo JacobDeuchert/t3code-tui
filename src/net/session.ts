@@ -279,10 +279,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     emitBackgroundWork(summarizeBackgroundWork(shell.pendingBackgroundTasks ?? []));
     const derived = deriveThreadState(shell);
     // Shell deltas arrive for every thread in the environment; only report changes.
-    const key = [derived.state, derived.detail, derived.runningSince].join("\u001f");
+    const key = [derived.state, derived.detail, derived.runningSince, derived.waitingOn].join("\u001f");
     if (key === lastStateKey) return;
     lastStateKey = key;
-    events.onState(derived.state, derived.detail, derived.runningSince);
+    events.onState(derived.state, derived.detail, derived.runningSince, derived.waitingOn);
   };
 
   const emitBackgroundWork = (summary: string | undefined) => {

@@ -20,8 +20,10 @@ export interface NetEvents {
   /**
    * Session/turn state derived from shell + thread subscriptions.
    * `runningSince` (ISO) is the running turn's server-side start time.
+   * `waitingOn` is set while the turn has ended but awaited background work
+   * holds the thread ("Waiting · <task>"); `runningSince` is then the turn's end.
    */
-  onState: (state: ThreadState, detail?: string, runningSince?: string) => void;
+  onState: (state: ThreadState, detail?: string, runningSince?: string, waitingOn?: string) => void;
   /**
    * Background work the thread left running (open shells, monitors, subagents),
    * e.g. "1 subagent, 2 shells"; undefined when none.

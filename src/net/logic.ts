@@ -173,15 +173,26 @@ type ThreadStateInput = Pick<
   | "activityRunStartedAt"
   | "latestRunStartedAt"
   | "latestRunRequestedAt"
+  | "latestRunCompletedAt"
   | "pendingRuntimeRequest"
   | "pendingBackgroundTasks"
   | "lastError"
 >;
 
+export interface DerivedThreadState {
+  readonly state: ThreadState;
+  readonly detail?: string;
+  /** ISO start of the running turn; while `waitingOn`, when the turn ended. */
+  readonly runningSince?: string;
+  /**
+   * Set when the turn has ended but awaited background work holds the thread
+   * (upstream "Waiting · <label>"); the agent wakes again when it finishes.
+   */
+  readonly waitingOn?: string;
+}
+
 /** Mirrors upstream's agent-awareness phases (shared/agentAwareness.ts). */
-export function deriveThreadState(
-  thread: ThreadStateInput,
-): { readonly state: ThreadState; readonly detail?: string; readonly runningSince?: string } {
+export function deriveThreadState(thread: ThreadStateInput): DerivedThreadState {
   if (thread.pendingRuntimeRequest && thread.pendingRuntimeRequest.kind !== "auth_refresh") {
     return { state: "blocked" };
   }
@@ -198,11 +209,16 @@ export function deriveThreadState(
     case "running":
     case "waiting":
       return running();
-    case "completed":
-      // Subagents/monitors wake the agent again; a dev server left running does not.
-      return backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
-        ? running()
-        : { state: "ready" };
+    case "completed": {
+      // Subagents/awaited work wake the agent again; a dev server left running does not.
+      const tasks = thread.pendingBackgroundTasks ?? [];
+      if (!backgroundWorkHoldsCompletion(tasks)) return { state: "ready" };
+      const waitingOn = describeHoldingWork(tasks);
+      const ended = thread.latestRunCompletedAt;
+      return ended
+        ? { state: "running", waitingOn, runningSince: DateTime.formatIso(ended) }
+        : { state: "running", waitingOn };
+    }
     case "failed":
       return thread.lastError ? { state: "error", detail: thread.lastError } : { state: "error" };
     default:
@@ -218,6 +234,32 @@ const BACKGROUND_KIND_LABELS: ReadonlyArray<
   ["monitor", "monitor"],
   ["command", "shell"],
 ];
+
+const HOLDING_DESCRIPTION_MAX = 60;
+
+/**
+ * Upstream presentPendingBackgroundWork title for the work holding a completed
+ * run: "Waiting · <description>" for one named task, else "Waiting on …".
+ */
+export function describeHoldingWork(
+  tasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind" | "awaited" | "description">>,
+): string {
+  const holding = tasks.filter((task) => backgroundWorkHoldsCompletion([task]));
+  const [only] = holding;
+  if (holding.length === 1 && only) {
+    const description = only.description?.replace(/\s+/g, " ").trim();
+    if (description) {
+      const clipped =
+        description.length > HOLDING_DESCRIPTION_MAX
+          ? description.slice(0, HOLDING_DESCRIPTION_MAX - 1) + "…"
+          : description;
+      return `Waiting · ${clipped}`;
+    }
+    const label = BACKGROUND_KIND_LABELS.find(([kind]) => kind === only.kind)?.[1] ?? "task";
+    return `Waiting on a ${label}`;
+  }
+  return `Waiting on ${summarizeBackgroundWork(holding) ?? "background work"}`;
+}
 
 /** "1 subagent, 2 shells" for the work a thread left running; undefined when none. */
 export function summarizeBackgroundWork(

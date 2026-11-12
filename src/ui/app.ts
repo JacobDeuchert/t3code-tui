@@ -111,6 +111,8 @@ export class App {
   private openGroup: { line: ActivityGroupLine; text: Text } | undefined;
   private lastBlock: Parameters<TuiMainScreen["addChild"]>[0] | undefined;
   private runningSince: number | undefined;
+  /** Set while the turn has ended but awaited background work holds the thread. */
+  private waitingOn: string | undefined;
   private runningTimer: NodeJS.Timeout | undefined;
   private backgroundWork: string | undefined;
   /** Spinner above the input while a turn runs; replaces the status-line state. */
@@ -211,12 +213,21 @@ export class App {
     this.renderStatus();
   }
 
-  setState(state: SessionState, runningSince?: string): void {
+  setState(state: SessionState, runningSince?: string, waitingOn?: string): void {
     this.state = state;
     if (state === "running") {
       const parsed = runningSince ? Date.parse(runningSince) : NaN;
+      // The turn-vs-wait clocks measure different things; never carry one into the other.
+      const phaseChanged = (waitingOn === undefined) !== (this.waitingOn === undefined);
+      this.waitingOn = waitingOn;
       // Keep an earlier local start if the server hasn't stamped the turn yet.
-      this.runningSince = Number.isFinite(parsed) ? parsed : (this.runningSince ?? Date.now());
+      this.runningSince = Number.isFinite(parsed)
+        ? parsed
+        : phaseChanged
+          ? Date.now()
+          : (this.runningSince ?? Date.now());
+      // The turn ended: its reasoning is no longer live.
+      if (waitingOn !== undefined) this.clearThinking();
       this.runningTimer ??= setInterval(() => this.renderStatus(), 1000);
       if (!this.spinner) {
         this.spinner = new Loader(this.tui, colors.accent, (s) => s, "");
@@ -224,6 +235,7 @@ export class App {
       }
     } else {
       this.runningSince = undefined;
+      this.waitingOn = undefined;
       if (this.runningTimer) {
         clearInterval(this.runningTimer);
         this.runningTimer = undefined;
@@ -243,7 +255,7 @@ export class App {
    * runs and dropped when it ends, so thinking never lands in scrollback.
    */
   setThinking(key: string, text: string): void {
-    if (this.state !== "running" && this.state !== "blocked") return;
+    if ((this.state !== "running" || this.waitingOn !== undefined) && this.state !== "blocked") return;
     const wasEmpty = this.thinking.isEmpty();
     if (!this.thinking.update(key, text)) return;
     if (wasEmpty) this.mountBottom();
@@ -375,7 +387,7 @@ export class App {
       this.state === "running" && this.runningSince !== undefined
         ? " " + dim(formatElapsed(Date.now() - this.runningSince))
         : "";
-    rows.push(["state", STATE_LABEL[this.state] + elapsed]);
+    rows.push(["state", (this.waitingOn ?? STATE_LABEL[this.state]) + elapsed]);
     if (this.backgroundWork) rows.push(["background", this.backgroundWork]);
     if (this.contextWindow) {
       const { used, max } = this.contextWindow;
@@ -468,8 +480,13 @@ export class App {
     if (this.modelLabel) parts.push(dim(this.modelLabel) + effort);
     // While running, the spinner above the input carries the state.
     if (this.spinner) {
-      const elapsed = this.runningSince !== undefined ? formatElapsed(Date.now() - this.runningSince) + " · " : "";
-      this.spinner.setMessage(colors.accent("Working…") + " " + dim(`(${elapsed}esc to interrupt)`));
+      const elapsed = this.runningSince !== undefined ? formatElapsed(Date.now() - this.runningSince) : undefined;
+      // Waiting: the turn is over, so there's nothing to interrupt; the agent wakes when the work ends.
+      this.spinner.setMessage(
+        this.waitingOn !== undefined
+          ? colors.accent(this.waitingOn) + (elapsed ? " " + dim(`(${elapsed})`) : "")
+          : colors.accent("Working…") + " " + dim(`(${elapsed ? elapsed + " · " : ""}esc to interrupt)`),
+      );
     } else if (this.state !== "ready") {
       parts.push(STATE_LABEL[this.state]);
     }
@@ -484,8 +501,9 @@ export class App {
       parts.push(color(text));
     }
     // A running turn keeps the cache warm; the countdown restarts when it reports usage.
+    // Waiting on background work is idle time, so the cache cools and the countdown shows.
     const cacheLeft = this.promptCache ? this.promptCache.expiresAt - Date.now() : undefined;
-    if (cacheLeft !== undefined && !this.spinner) {
+    if (cacheLeft !== undefined && (!this.spinner || this.waitingOn !== undefined)) {
       const prefix = this.promptCache!.estimated ? "cache ~" : "cache ";
       parts.push(
         cacheLeft <= 0
@@ -565,7 +583,7 @@ export class App {
       this.pasteClipboardImage();
       return { consume: true };
     }
-    if (matchesKey(data, "escape") && this.state === "running") {
+    if (matchesKey(data, "escape") && this.state === "running" && this.waitingOn === undefined) {
       this.handlers.onInterrupt();
       return { consume: true };
     }

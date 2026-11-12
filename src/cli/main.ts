@@ -351,10 +351,10 @@ export async function main(): Promise<void> {
         promptCacheTtl,
       },
       {
-        onState: (state, detail, runningSince) => {
+        onState: (state, detail, runningSince, waitingOn) => {
           activeTurn = state === "running";
           reportToHerdr(herdrStateFromNet(state));
-          app.setState(stateFromNet(state), runningSince);
+          app.setState(stateFromNet(state), runningSince, waitingOn);
           refreshBranch();
           if (detail) app.addNote(detail);
         },

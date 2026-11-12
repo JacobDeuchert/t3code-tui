@@ -100,6 +100,43 @@ test("deriveThreadState reports the activity run start and background holds", ()
   );
 });
 
+test("deriveThreadState marks a completed turn held by awaited work as waiting", () => {
+  const endedAt = DateTime.makeUnsafe("2026-11-12T09:22:00.000Z");
+  const derive = (overrides: object) =>
+    deriveThreadState({
+      status: "completed",
+      activityRunStatus: null,
+      activityRunStartedAt: null,
+      latestRunStartedAt: DateTime.makeUnsafe("2026-11-12T09:20:00.000Z"),
+      latestRunRequestedAt: null,
+      latestRunCompletedAt: endedAt,
+      pendingRuntimeRequest: null,
+      pendingBackgroundTasks: [],
+      lastError: null,
+      ...overrides,
+    } as never);
+  assert.deepEqual(
+    derive({
+      pendingBackgroundTasks: [
+        { kind: "command", awaited: true, description: "Run Structure tests" },
+        { kind: "command", description: "dev server" },
+      ],
+    }),
+    { state: "running", waitingOn: "Waiting · Run Structure tests", runningSince: "2026-11-12T09:22:00.000Z" },
+  );
+  assert.equal(
+    derive({ pendingBackgroundTasks: [{ kind: "subagent" }, { kind: "subagent" }] }).waitingOn,
+    "Waiting on 2 subagents",
+  );
+  assert.equal(derive({ pendingBackgroundTasks: [{ kind: "background_task" }] }).waitingOn, "Waiting on a task");
+  // A live turn is "Working…", never waiting, even with awaited work alongside.
+  assert.equal(
+    derive({ status: "running", activityRunStatus: "running", pendingBackgroundTasks: [{ kind: "subagent" }] })
+      .waitingOn,
+    undefined,
+  );
+});
+
 test("summarizeBackgroundWork counts each kind, holding work first", () => {
   assert.equal(summarizeBackgroundWork([]), undefined);
   assert.equal(
