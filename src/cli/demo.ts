@@ -114,7 +114,7 @@ export function runDemo(): void {
       app.setState("ready");
       app.addNote("turn interrupted");
     },
-    onCommand: (name) => {
+    onCommand: ({ name }) => {
       if (name === "status") {
         app.showWelcome({
           title: "status",

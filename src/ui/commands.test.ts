@@ -3,11 +3,16 @@ import test from "node:test";
 import { parseSlashCommand } from "./commands.js";
 
 test("parseSlashCommand only matches a lone known command", () => {
-  assert.equal(parseSlashCommand("/resume"), "resume");
-  assert.equal(parseSlashCommand("  /new "), "new");
-  assert.equal(parseSlashCommand("/status"), "status");
-  assert.equal(parseSlashCommand("/model"), "model");
-  assert.equal(parseSlashCommand("/compact"), undefined);
-  assert.equal(parseSlashCommand("/resume please"), undefined);
-  assert.equal(parseSlashCommand("/home/dev/file.ts is broken"), undefined);
+  assert.deepEqual(parseSlashCommand("/resume"), { name: "resume" });
+  assert.deepEqual(parseSlashCommand("  /new "), { name: "new" });
+  assert.deepEqual(parseSlashCommand("/status"), { name: "status" });
+  assert.deepEqual(parseSlashCommand("/model"), { name: "model" });
+  assert.deepEqual(parseSlashCommand("/copy-id"), { name: "copy-id" });
+  assert.deepEqual(parseSlashCommand("/compact"), undefined);
+  assert.deepEqual(parseSlashCommand("/resume please"), undefined);
+  assert.deepEqual(parseSlashCommand("/snooze 2h"), { name: "snooze", arg: "2h" });
+  assert.deepEqual(parseSlashCommand("/settle now"), undefined);
+  assert.deepEqual(parseSlashCommand("/settle-new"), { name: "settle-new" });
+  assert.deepEqual(parseSlashCommand("/settle-new topic"), undefined);
+  assert.deepEqual(parseSlashCommand("/home/dev/file.ts is broken"), undefined);
 });

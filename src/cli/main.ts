@@ -22,6 +22,7 @@ import type {
 import { connect } from "../net/session.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
+import { formatWake, parseSnooze } from "../ui/snooze.js";
 
 const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
 
@@ -36,6 +37,7 @@ usage:
   t3t --demo          UI playground without a server
 
 commands: /resume switch to another thread in this folder · /new start a new thread
+          /settle-new settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
 
 keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
@@ -189,7 +191,7 @@ export async function main(): Promise<void> {
     },
     onInterrupt: () => session?.interrupt(),
     onCycleEffort: () => session?.cycleEffort(),
-    onCommand: (name) => {
+    onCommand: ({ name, arg }) => {
       if (name === "status") {
         showStatus();
         return;
@@ -213,12 +215,56 @@ export async function main(): Promise<void> {
           });
           return;
         }
+        case "copy-id": {
+          const thread = current.currentThread();
+          if (!thread) {
+            app.addNote("no thread yet — send a prompt first");
+            return;
+          }
+          void app.copyToClipboard(thread.id).then(() => app.addNote(`copied thread ID ${thread.id}`));
+          return;
+        }
+        case "settle":
+          if (!current.hasThread()) {
+            app.addNote("no thread yet — nothing to settle");
+            return;
+          }
+          current.settle();
+          app.addNote("settled this thread");
+          return;
+        case "snooze": {
+          if (!current.hasThread()) {
+            app.addNote("no thread yet — nothing to snooze");
+            return;
+          }
+          const snooze = (until: Date) => {
+            current.snooze(until);
+            app.addNote(`snoozed until ${formatWake(until)}`);
+          };
+          if (arg !== undefined) {
+            const until = parseSnooze(arg);
+            if (until) snooze(until);
+            else app.addNote(`can't read "${arg}" — try 30m, 2h, 1d, 18:00, tomorrow or monday`);
+            return;
+          }
+          void app.pickSnooze().then((until) => until && snooze(until));
+          return;
+        }
         case "new":
           app.resetTranscript();
           current.newThread();
           app.setTitle("t3code-tui");
-          app.addNote("new thread — your next prompt starts it");
+          showBanner("new");
           return;
+        case "settle-new": {
+          const settled = current.hasThread();
+          if (settled) current.settle();
+          app.resetTranscript();
+          current.newThread();
+          app.setTitle("t3code-tui");
+          showBanner(settled ? "new (previous thread settled)" : "new");
+          return;
+        }
         case "model": {
           if (favorites.length === 0) {
             app.addNote("no models to pick — add [[favorites]] to ~/.config/t3code-tui/config.toml");
@@ -234,7 +280,7 @@ export async function main(): Promise<void> {
               app.resetTranscript();
               current.newThread(candidate.favorite);
               app.setTitle("t3code-tui");
-              app.addNote(`new thread with ${candidate.label} — your next prompt starts it`);
+              showBanner(`new with ${candidate.label}`);
               return;
             }
             current.setModel(candidate.favorite);
@@ -294,22 +340,22 @@ export async function main(): Promise<void> {
     "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
     "/resume switch thread · /new new thread · /model switch model · /status this info",
   ];
-  const rows: [string, string][] = [
-    ["server", serverUrl],
-    dirRow,
-    [
-      "thread",
-      resumeThreadId !== undefined
-        ? `resume ${resumeThreadId}`
-        : values.resume
-          ? "resume (pick below)"
-          : values.continue
-            ? "continue latest"
-            : "new",
-    ],
-    ...panelRows,
-  ];
-  app.showWelcome({ title: "t3code-tui", rows, hints });
+  function showBanner(thread: string): void {
+    app.showWelcome({
+      title: "t3code-tui",
+      rows: [["server", serverUrl], dirRow, ["thread", thread], ...panelRows],
+      hints,
+    });
+  }
+  showBanner(
+    resumeThreadId !== undefined
+      ? `resume ${resumeThreadId}`
+      : values.resume
+        ? "resume (pick below)"
+        : values.continue
+          ? "continue latest"
+          : "new",
+  );
 
   function showStatus(): void {
     const thread = session?.currentThread();

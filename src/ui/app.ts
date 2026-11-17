@@ -18,7 +18,9 @@ import { ThinkingLine } from "./thinking.js";
 import type { ActivityGroup, ModelCandidate, PromptImage, ThreadCandidate } from "../net/types.js";
 import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
-import { parseSlashCommand, SlashCommandProvider, type SlashCommandName } from "./commands.js";
+import { parseSlashCommand, SlashCommandProvider, type SlashCommandInvocation } from "./commands.js";
+import { copyWithClipboardTool, osc52 } from "./clipboard.js";
+import { formatWake, type SnoozeOption, snoozePresets } from "./snooze.js";
 
 export type SessionState =
   | "connecting"
@@ -34,7 +36,7 @@ export interface AppHandlers {
   onInterrupt: () => void;
   onCycleEffort: () => void;
   /** A submitted prompt that was exactly a known slash command. */
-  onCommand: (name: SlashCommandName) => void;
+  onCommand: (command: SlashCommandInvocation) => void;
   onQuit: () => void;
   /** Fired for a key registered via `bindKey`; the id is caller-defined. */
   onKeyAction?: (id: string) => void;
@@ -345,6 +347,26 @@ export class App {
   async pickModel(candidates: readonly ModelCandidate[]): Promise<ModelCandidate | undefined> {
     const index = await this.pick("Switch model", modelItems(candidates));
     return index === undefined ? undefined : candidates[Number(index)];
+  }
+
+  /** `/snooze` picker over upstream's default presets; resolves undefined on cancel. */
+  async pickSnooze(): Promise<Date | undefined> {
+    const now = new Date();
+    const options: SnoozeOption[] = snoozePresets(now);
+    const index = await this.pick(
+      "Snooze until",
+      options.map((option, i) => ({ value: String(i), label: option.label, description: formatWake(option.wake, now) })),
+    );
+    return index === undefined ? undefined : options[Number(index)]?.wake;
+  }
+
+  /**
+   * Copy text to the clipboard: OSC 52 asks the terminal (works over SSH and
+   * through herdr), and a local wl-copy/xclip covers terminals that ignore it.
+   */
+  async copyToClipboard(text: string): Promise<void> {
+    this.tui.terminal.write(osc52(text));
+    await copyWithClipboardTool(text);
   }
 
   /** Show a picker in place of the prompt; the prompt comes back either way. */

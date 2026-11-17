@@ -848,6 +848,37 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       effortOverride = nextEffort(effort);
       emitModel();
     },
+    settle: () => {
+      // Capture the thread now: a following newThread() clears it before this runs.
+      const target = threadId;
+      enqueue(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot settle threads");
+        if (!target) return;
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — settle was not sent");
+        await commands.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+        });
+      });
+    },
+    snooze: (until) => {
+      // Capture the thread now: a following newThread() clears it before this runs.
+      const target = threadId;
+      enqueue(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot snooze threads");
+        if (!target) return;
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — snooze was not sent");
+        await commands.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+          snoozedUntil: until.toISOString(),
+        });
+      });
+    },
     interrupt: () => {
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot interrupt turns");

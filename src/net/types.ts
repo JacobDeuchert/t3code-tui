@@ -185,6 +185,10 @@ export interface Session {
   setModel: (favorite: Favorite) => void;
   /** Advance the reasoning effort for the next prompt (wraps around). */
   cycleEffort: () => void;
+  /** Settle the attached thread (mark it done). */
+  settle: () => void;
+  /** Snooze the attached thread until `until`. */
+  snooze: (until: Date) => void;
   /** Interrupt the running turn. */
   interrupt: () => void;
   /** Detach: close the socket, leave the agent running. */

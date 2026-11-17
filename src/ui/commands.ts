@@ -7,16 +7,32 @@ import {
 export const SLASH_COMMANDS = [
   { name: "resume", description: "Resume a different thread in this folder" },
   { name: "new", description: "Start a new thread in this folder" },
+  { name: "copy-id", description: "Copy this thread's ID to the clipboard" },
+  { name: "settle", description: "Settle this thread (mark it done)" },
+  { name: "settle-new", description: "Settle this thread and start a new one" },
+  { name: "snooze", description: "Snooze this thread: pick a time, or /snooze 2h | 18:00 | monday" },
   { name: "model", description: "Switch to one of your favorite models" },
   { name: "status", description: "Show connection, thread, model and key bindings" },
 ] as const satisfies readonly SlashCommand[];
 
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];
 
-/** The command a submitted prompt invokes, if it is exactly one known `/name`. */
-export function parseSlashCommand(text: string): SlashCommandName | undefined {
-  const match = /^\/([a-z-]+)$/.exec(text.trim());
-  return SLASH_COMMANDS.find((command) => command.name === match?.[1])?.name;
+/** Commands that take text after the name; the rest must stand alone. */
+const COMMANDS_WITH_ARG: ReadonlySet<SlashCommandName> = new Set(["snooze"]);
+
+export interface SlashCommandInvocation {
+  name: SlashCommandName;
+  arg?: string;
+}
+
+/** The command a submitted prompt invokes: one known `/name`, plus an argument where it takes one. */
+export function parseSlashCommand(text: string): SlashCommandInvocation | undefined {
+  const match = /^\/([a-z-]+)(?:\s+(.+))?$/s.exec(text.trim());
+  const name = SLASH_COMMANDS.find((command) => command.name === match?.[1])?.name;
+  if (!name) return undefined;
+  const arg = match?.[2];
+  if (arg === undefined) return { name };
+  return COMMANDS_WITH_ARG.has(name) ? { name, arg } : undefined;
 }
 
 /**
