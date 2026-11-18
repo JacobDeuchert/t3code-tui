@@ -19,7 +19,7 @@ import type {
   Session,
   ThreadState,
 } from "../net/types.js";
-import { connect } from "../net/session.js";
+import { connect, settleThread } from "../net/session.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
 import { formatWake, parseSnooze } from "../ui/snooze.js";
@@ -32,6 +32,7 @@ usage:
   t3t -c, --continue  resume the most recent thread for this directory (new if none)
   t3t -r, --resume    pick one of this directory's threads to attach to
   t3t -r <thread-id>  attach to a thread by id (or unique prefix), any project
+  t3t --settle <thread-id>  settle this exact thread and exit after confirmation
   t3t --instance <id> --model <m> [--label <l>]   pick harness+model explicitly
   t3t --effort <level>  reasoning effort for the next prompt (e.g. low, medium, high)
   t3t --server <url>  server override (default http://localhost:3773, env T3T_SERVER)
@@ -78,6 +79,7 @@ export async function main(): Promise<void> {
     options: {
       continue: { type: "boolean", short: "c", default: false },
       resume: { type: "boolean", short: "r", default: false },
+      settle: { type: "string" },
       instance: { type: "string" },
       model: { type: "string" },
       label: { type: "string" },
@@ -94,6 +96,21 @@ export async function main(): Promise<void> {
   }
 
   // `-r` takes an optional thread id; parseArgs can't express that, so it is the positional.
+  if (values.settle !== undefined) {
+    if (!values.settle.trim() || positionals.length || values.resume || values.continue || values.demo) {
+      console.error("--settle requires an exact thread id and cannot be combined with attach or demo mode");
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      await settleThread(resolveServerUrl(values.server), loadToken(), values.settle);
+    } catch {
+      console.error("Thread settlement was not confirmed; check the server connection and operate credential.");
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   const resumeThreadId = values.resume ? positionals.shift() : undefined;
   if (values.resume && values.continue) {
     console.error(`--resume and --continue are mutually exclusive\n\n${HELP}`);
@@ -163,11 +180,17 @@ export async function main(): Promise<void> {
   const herdr = new HerdrClient();
   // Action ids are just the key strings; the binding carries the rest.
   let herdrState: HerdrAgentState = "idle";
+  let reportedThread: string | undefined;
   // Tell herdr what this pane is doing; once a thread exists, also how to
   // reopen it (`t3t -r <id>`) when herdr restores the pane after a restart.
   const reportToHerdr = (state: HerdrAgentState = herdrState) => {
     herdrState = state;
     const threadId = session?.currentThread()?.id;
+    // A report without resume_argv preserves the previous one in herdr.
+    // Release it first when /new returns this pane to a draft. HerdrClient
+    // serializes release and report, including rapid thread switches.
+    if (reportedThread && !threadId) void herdr.releaseAgent();
+    reportedThread = threadId;
     const resumeArgv = threadId
       ? ["t3t", ...(values.server ? ["--server", values.server] : []), "-r", threadId]
       : undefined;

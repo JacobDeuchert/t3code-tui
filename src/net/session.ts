@@ -125,10 +125,11 @@ function isUnreachable(error: unknown): boolean {
   );
 }
 
-async function socketUrl(serverUrl: string, token: string): Promise<string> {
+async function socketUrl(serverUrl: string, token: string, signal?: AbortSignal): Promise<string> {
   const ticketUrl = new URL("/api/auth/websocket-ticket", serverUrl);
   const response = await fetch(ticketUrl, {
     method: "POST",
+    ...(signal ? { signal } : {}),
     headers: { authorization: `Bearer ${token}` },
   });
   if (response.status === 401 || response.status === 403) throw new Error(CREDENTIAL_ERROR);
@@ -145,6 +146,19 @@ async function socketUrl(serverUrl: string, token: string): Promise<string> {
   // V2 servers reject the /ws upgrade (426) unless the client declares the protocol.
   url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
   return url.toString();
+}
+
+/** Noninteractive close-dialog helper. Exit success only after dispatch is acknowledged. */
+export async function settleThread(serverUrl: string, token: string, id: string): Promise<void> {
+  const signal = AbortSignal.timeout(15000);
+  const url = await socketUrl(serverUrl, token, signal);
+  const program = Effect.gen(function* () {
+    const client = yield* RpcClient.make(TuiRpcGroup);
+    yield* client["orchestration.dispatchCommand"]({
+      type: "thread.settle", commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(id),
+    });
+  }).pipe(Effect.scoped, Effect.provide(protocolLayer(url)));
+  await Effect.runPromise(program, { signal });
 }
 
 function protocolLayer(url: string) {
