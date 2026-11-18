@@ -153,6 +153,8 @@ export async function main(): Promise<void> {
   }
 
   let session: Session | undefined;
+  // Until the terminal says otherwise: t3t is started in the pane being looked at.
+  let focused = true;
   let activeTurn = false;
   const herdr = new HerdrClient();
   // Action ids are just the key strings; the binding carries the rest.
@@ -310,6 +312,10 @@ export async function main(): Promise<void> {
         });
     },
     onQuit: () => quit(),
+    onFocus: (now) => {
+      focused = now;
+      session?.viewingChanged();
+    },
   });
 
   app.start();
@@ -380,6 +386,7 @@ export async function main(): Promise<void> {
         token,
         cwd: process.cwd(),
         continueThread: values.continue,
+        viewing: () => focused,
         ...(resumeThreadId !== undefined ? { resumeThreadId } : {}),
         ...(values.resume && resumeThreadId === undefined
           ? {

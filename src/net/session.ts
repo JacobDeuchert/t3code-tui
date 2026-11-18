@@ -55,6 +55,7 @@ import {
   truncateThreadTitle,
   withOption,
   type SelectionInput,
+  planVisit,
 } from "./logic.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import { PersistChatAttachmentsResult } from "../../vendor/t3code/contracts/chatAttachment.js";
@@ -194,6 +195,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let draftChoice: ModelChoice | undefined = opts.modelChoice;
   /** `/model` pick for an existing thread, sent with the next prompt; cleared once echoed. */
   let modelOverride: { readonly instanceId: string; readonly model: string } | undefined;
+  /** Visit tracking for the shown thread (planVisit); reset on a thread change. */
+  let visitThread: ThreadId | undefined;
+  let visitDispatched: number | undefined;
+  let visitDispatchAt = 0;
+  let visitTimer: ReturnType<typeof setTimeout> | undefined;
   const ownMessageIds = new Set<string>();
   const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
@@ -272,10 +278,52 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onModel(label, effort);
   };
 
+  /**
+   * Mark the shown thread read on the server while the user looks at it, so
+   * the inbox (t3code, herdr's thread panel via tkd) stops calling it unread.
+   */
+  const trackVisit = () => {
+    if (visitTimer !== undefined) {
+      clearTimeout(visitTimer);
+      visitTimer = undefined;
+    }
+    if (opts.readOnly || closed || !(opts.viewing?.() ?? true)) return;
+    const shell = shellThread();
+    const commands = activeCommands;
+    if (!shell || !commands) return;
+    if (shell.id !== visitThread) {
+      visitThread = shell.id;
+      visitDispatched = undefined;
+      visitDispatchAt = 0;
+    }
+    const now = Date.now();
+    const plan = planVisit(shell, { lastDispatched: visitDispatched, lastDispatchAt: visitDispatchAt, now });
+    if (plan.kind === "later") {
+      visitTimer = setTimeout(trackVisit, plan.delayMs);
+      return;
+    }
+    if (plan.kind === "none") return;
+    const target = shell.id;
+    visitDispatched = Date.parse(plan.visitedAt);
+    visitDispatchAt = now;
+    commands
+      .dispatch({
+        type: "thread.visit",
+        commandId: CommandId.make(randomUUID()),
+        threadId: target,
+        visitedAt: plan.visitedAt,
+      })
+      // Not worth a transcript error: the next shell update tries again.
+      .catch(() => {
+        if (visitThread === target) visitDispatched = undefined;
+      });
+  };
+
   const emitShellState = () => {
     emitModel();
     const shell = shellThread();
     if (!shell) return;
+    trackVisit();
     emitBackgroundWork(summarizeBackgroundWork(shell.pendingBackgroundTasks ?? []));
     const derived = deriveThreadState(shell);
     // Shell deltas arrive for every thread in the environment; only report changes.
@@ -896,8 +944,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         });
       });
     },
+    viewingChanged: () => trackVisit(),
     close: async () => {
       closed = true;
+      if (visitTimer !== undefined) clearTimeout(visitTimer);
       activeCommands = undefined;
       activeSubscribeThread = undefined;
       activeThreadFiber?.interruptUnsafe();
