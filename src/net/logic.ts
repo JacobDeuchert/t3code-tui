@@ -9,7 +9,13 @@ import type {
 } from "../../vendor/t3code/contracts/index.js";
 import { backgroundWorkHoldsCompletion } from "../../vendor/t3code/shared/orchestrationV2PendingBackgroundWork.js";
 import type { TuiOptionDescriptor, TuiServerConfig } from "./rpc.js";
-import type { EffortState, ModelChoice, PromptCacheTtlLookup, ThreadState } from "./types.js";
+import type {
+  ApprovalRequest,
+  EffortState,
+  ModelChoice,
+  PromptCacheTtlLookup,
+  ThreadState,
+} from "./types.js";
 
 /** Run statuses that hold the thread busy (upstream client-runtime ACTIVE_RUN_STATUSES). */
 export const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
@@ -479,4 +485,63 @@ function configuredTtlFor(
     instanceId: providerThread.providerInstanceId,
     driver: providerThread.driver,
   });
+}
+
+const APPROVAL_TITLES: Record<string, string> = {
+  command: "Run command",
+  "file-read": "Read file",
+  "file-change": "Edit file",
+  "mcp-elicitation": "MCP request",
+  permission: "Grant permission",
+};
+
+const DEFAULT_APPROVAL_OPTIONS: ApprovalRequest["options"] = [
+  { decision: "accept", label: "Yes" },
+  { decision: "acceptForSession", label: "Yes, and don't ask again this session" },
+  { decision: "decline", label: "No" },
+];
+
+type ApprovalProjection = Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems">;
+
+/**
+ * The oldest approval still waiting on the user that this client can answer:
+ * its runtime request is pending and the provider can still take a reply.
+ */
+export function pendingApproval(projection: ApprovalProjection | undefined): ApprovalRequest | undefined {
+  if (!projection) return undefined;
+  const answerable = new Set(
+    projection.runtimeRequests
+      .filter((request) => request.status === "pending" && request.responseCapability.type !== "not_resumable")
+      .map((request) => request.id as string),
+  );
+  if (answerable.size === 0) return undefined;
+  let oldest: Extract<OrchestrationV2ThreadProjection["turnItems"][number], { type: "approval_request" }> | undefined;
+  for (const item of projection.turnItems) {
+    if (item.type !== "approval_request" || !answerable.has(item.requestId)) continue;
+    if (!oldest || item.ordinal < oldest.ordinal) oldest = item;
+  }
+  if (!oldest) return undefined;
+  const title = APPROVAL_TITLES[oldest.requestKind] ?? "Approve";
+  const override =
+    oldest.fullAccessOverride === "ask_rule"
+      ? "asked despite full access: one of your ask rules matched"
+      : oldest.fullAccessOverride === "provider_check"
+        ? "asked despite full access: the provider always checks this"
+        : undefined;
+  const reason = [oldest.reason?.trim(), override].filter(Boolean).join(" · ") || undefined;
+  const detail = oldest.prompt?.trim() || oldest.appName || oldest.title?.trim() || undefined;
+  return {
+    requestId: oldest.requestId,
+    title: oldest.requestKind === "mcp-elicitation" && oldest.appName ? `${oldest.appName} asks` : title,
+    detail,
+    reason,
+    options:
+      oldest.options && oldest.options.length > 0
+        ? oldest.options.map((option) => ({
+            decision: option.decision,
+            label: option.label,
+            ...(option.warning ? { warning: option.warning } : {}),
+          }))
+        : DEFAULT_APPROVAL_OPTIONS,
+  };
 }

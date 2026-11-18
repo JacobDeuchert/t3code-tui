@@ -23,9 +23,9 @@ const CHUNK_SIZE = 5;
 const DELAYS_MS = [30, 45, 60, 80] as const;
 const DEMO_ROWS: [string, string][] = [["server", "none — replies are canned"]];
 const DEMO_HINTS = [
-  "Enter send · Esc interrupt · Ctrl+X cycle effort",
+  "Enter send · Esc interrupt · Ctrl+X cycle effort · Ctrl+S stash prompt",
   "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit",
-  "/status this info",
+  "/status this info · a prompt with \"approve\" asks for an approval",
 ];
 
 export function runDemo(): void {
@@ -41,7 +41,20 @@ export function runDemo(): void {
 
   const DEMO_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
   let effortIndex = 2;
+  let resumeAfterApproval: (() => void) | undefined;
   const app = new App({
+    onApprovalDecision: (_requestId, decision) => {
+      app.setApproval(undefined);
+      const resume = resumeAfterApproval;
+      resumeAfterApproval = undefined;
+      if (decision === "decline" || decision === "cancel") {
+        app.setState("ready");
+        app.addNote("command denied — the agent stops here");
+        return;
+      }
+      app.setState("running");
+      resume?.();
+    },
     onSubmit: (text) => {
       stopStreaming();
       app.addUserMessage(text);
@@ -107,6 +120,24 @@ export function runDemo(): void {
         });
         timer = setTimeout(bashNext, 250);
       };
+      // "approve" in the prompt: ask for a risky command first, like an agent in Ask mode.
+      if (/approv/i.test(text)) {
+        resumeAfterApproval = bashNext;
+        app.upsertActivity(`${turn}-approval`, "Approval needed (command) · rm -rf dist", "approval");
+        app.setState("blocked");
+        app.setApproval({
+          requestId: `${turn}-approval`,
+          title: "Run command",
+          detail: "rm -rf dist && pnpm build",
+          reason: "demo: Ask mode wants your OK for shell commands",
+          options: [
+            { decision: "accept", label: "Yes" },
+            { decision: "acceptForSession", label: "Yes, and don't ask again this session" },
+            { decision: "decline", label: "No" },
+          ],
+        });
+        return;
+      }
       bashNext();
     },
     onInterrupt: () => {

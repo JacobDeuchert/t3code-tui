@@ -12,6 +12,8 @@ test("parseSlashCommand only matches a lone known command", () => {
   assert.deepEqual(parseSlashCommand("/resume please"), undefined);
   assert.deepEqual(parseSlashCommand("/snooze 2h"), { name: "snooze", arg: "2h" });
   assert.deepEqual(parseSlashCommand("/settle now"), undefined);
+  assert.deepEqual(parseSlashCommand("/permission"), { name: "permission" });
+  assert.deepEqual(parseSlashCommand("/permission full"), { name: "permission", arg: "full" });
   assert.deepEqual(parseSlashCommand("/settle-new"), { name: "settle-new" });
   assert.deepEqual(parseSlashCommand("/settle-new topic"), undefined);
   assert.deepEqual(parseSlashCommand("/home/dev/file.ts is broken"), undefined);

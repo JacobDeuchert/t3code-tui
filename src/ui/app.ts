@@ -15,7 +15,17 @@ import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
 import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
 import { ThinkingLine } from "./thinking.js";
-import type { ActivityGroup, ModelCandidate, PromptImage, ThreadCandidate } from "../net/types.js";
+import type {
+  ActivityGroup,
+  ApprovalDecision,
+  ApprovalRequest,
+  ModelCandidate,
+  PermissionMode,
+  PromptImage,
+  ThreadCandidate,
+} from "../net/types.js";
+import { PERMISSION_OPTIONS } from "./permission.js";
+import { ApprovalPrompt } from "./approval.js";
 import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
 import { parseSlashCommand, SlashCommandProvider, type SlashCommandInvocation } from "./commands.js";
@@ -38,6 +48,8 @@ export interface AppHandlers {
   /** A submitted prompt that was exactly a known slash command. */
   onCommand: (command: SlashCommandInvocation) => void;
   onQuit: () => void;
+  /** The user answered the approval prompt. */
+  onApprovalDecision: (requestId: string, decision: ApprovalDecision) => void;
   /** Fired for a key registered via `bindKey`; the id is caller-defined. */
   onKeyAction?: (id: string) => void;
 }
@@ -129,6 +141,12 @@ export class App {
   private keyActions = new Map<KeyId, string>();
   /** Images attached to the prompt being composed, by marker number. */
   private images = new Map<number, PromptImage>();
+  /** Ctrl+S: a prompt set aside; it comes back after the next submitted prompt or command. */
+  private stash: { text: string; images: Map<number, PromptImage> } | undefined;
+  /** Approval waiting on the user; shown in place of the editor once no picker is open. */
+  private approval: ApprovalRequest | undefined;
+  /** Answered request ids, so the prompt doesn't come back before the server catches up. */
+  private answeredApprovals = new Set<string>();
 
   constructor(handlers: AppHandlers) {
     this.handlers = handlers;
@@ -140,6 +158,7 @@ export class App {
       this.editor.setText("");
       this.editor.addToHistory(trimmed);
       const images = this.takeImages(trimmed);
+      this.popStash();
       const command = parseSlashCommand(trimmed);
       if (command) handlers.onCommand(command);
       else handlers.onSubmit(trimmed, images);
@@ -349,6 +368,49 @@ export class App {
     return index === undefined ? undefined : candidates[Number(index)];
   }
 
+  /** The pending approval (or none); takes over the input until answered. */
+  setApproval(request: ApprovalRequest | undefined): void {
+    this.approval = request && !this.answeredApprovals.has(request.requestId) ? request : undefined;
+    if (!request) this.answeredApprovals.clear();
+    this.showApproval();
+  }
+
+  /** Show the pending approval, or drop a stale one; never over an open picker. */
+  private showApproval(): void {
+    const shown = this.input instanceof ApprovalPrompt ? this.input : undefined;
+    const request = this.approval;
+    if (shown && shown.request.requestId === request?.requestId) return;
+    if (!request) {
+      if (shown) this.swapInput(this.editor);
+      return;
+    }
+    if (!shown && this.input !== this.editor) return;
+    this.swapInput(
+      new ApprovalPrompt(request, (decision) => {
+        this.answeredApprovals.add(request.requestId);
+        this.approval = undefined;
+        const label = request.options.find((option) => option.decision === decision)?.label ?? decision;
+        const tone = decision === "decline" || decision === "cancel" ? colors.error : colors.user;
+        this.addBlock(new Text(tone(`  ⎿ ${label}`), 0, 0));
+        this.swapInput(this.editor);
+        this.handlers.onApprovalDecision(request.requestId, decision);
+      }),
+    );
+  }
+
+  /** `/permission` picker, the current mode marked; resolves undefined on cancel. */
+  async pickPermission(current: PermissionMode | undefined): Promise<PermissionMode | undefined> {
+    const value = await this.pick(
+      "Permission mode",
+      PERMISSION_OPTIONS.map((option) => ({
+        value: option.mode,
+        label: (option.mode === current ? "● " : "  ") + option.label,
+        description: option.description,
+      })),
+    );
+    return PERMISSION_OPTIONS.find((option) => option.mode === value)?.mode;
+  }
+
   /** `/snooze` picker over upstream's default presets; resolves undefined on cancel. */
   async pickSnooze(): Promise<Date | undefined> {
     const now = new Date();
@@ -375,6 +437,8 @@ export class App {
       const done = (value: string | undefined) => {
         this.swapInput(this.editor);
         resolve(value);
+        // An approval that arrived while the picker was open takes over now.
+        this.showApproval();
       };
       this.swapInput(new Picker(header, items, done, () => done(undefined)));
     });
@@ -513,6 +577,7 @@ export class App {
       parts.push(STATE_LABEL[this.state]);
     }
     if (this.backgroundWork) parts.push(colors.accent("⚙ ") + dim(this.backgroundWork));
+    if (this.stash) parts.push(colors.warn("stashed prompt"));
     if (this.contextWindow) {
       const { used, max } = this.contextWindow;
       const pct = max ? Math.round((used / max) * 100) : undefined;
@@ -556,6 +621,37 @@ export class App {
     const images = [...used].flatMap((n) => this.images.get(n) ?? []);
     this.images.clear();
     return images;
+  }
+
+  /**
+   * Ctrl+S: set the prompt aside (with its images) to run a command or another
+   * prompt first. With a stash already held, the two swap; on an empty prompt
+   * the stash comes straight back.
+   */
+  private toggleStash(): void {
+    const text = this.editor.getText();
+    const previous = this.stash;
+    if (text.trim().length === 0) {
+      if (!previous) return;
+      this.popStash();
+    } else {
+      const used = new Set([...text.matchAll(IMAGE_MARKER)].map((match) => Number(match[1])));
+      const images = new Map([...this.images].filter(([n]) => used.has(n)));
+      this.stash = { text, images };
+      this.editor.setText(previous?.text ?? "");
+      this.images = previous?.images ?? new Map();
+    }
+    this.renderStatus();
+  }
+
+  /** Put the stashed prompt back into the (just cleared) editor. */
+  private popStash(): void {
+    const stash = this.stash;
+    if (!stash) return;
+    this.stash = undefined;
+    this.editor.setText(stash.text);
+    this.images = stash.images;
+    this.renderStatus();
   }
 
   private pasteImageFile(file: string, text: string): void {
@@ -607,6 +703,10 @@ export class App {
     }
     if (matchesKey(data, "escape") && this.state === "running" && this.waitingOn === undefined) {
       this.handlers.onInterrupt();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+s") && this.input === this.editor) {
+      this.toggleStash();
       return { consume: true };
     }
     if (matchesKey(data, "ctrl+x")) {

@@ -5,6 +5,23 @@
 
 export type ThreadState = "ready" | "running" | "blocked" | "error" | "disconnected";
 
+/** Mirrors upstream RuntimeMode: how much the agent may do without asking. */
+export type PermissionMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+
+export type ApprovalDecision = "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel";
+
+/** A pending tool/permission approval the user can answer from the TUI. */
+export interface ApprovalRequest {
+  requestId: string;
+  /** "Run command", "Edit file", … */
+  title: string;
+  /** What exactly is asked for: the command line, the file, the MCP prompt. */
+  detail: string | undefined;
+  /** Why the provider asks, if it says. */
+  reason: string | undefined;
+  options: readonly { decision: ApprovalDecision; label: string; warning?: string }[];
+}
+
 export type ActivityTone = "tool" | "approval" | "error";
 
 /** Present on lines that may fold with consecutive same-label calls ("Bash ×20"). */
@@ -65,6 +82,8 @@ export interface NetEvents {
    * when the model has no effort setting.
    */
   onModel: (label: string, effort: EffortState | undefined) => void;
+  /** The oldest approval waiting on the user; undefined once none is pending. */
+  onApproval: (request: ApprovalRequest | undefined) => void;
   /** Non-fatal informational note for the transcript. */
   onNote: (text: string) => void;
   /** Fatal or user-actionable error. */
@@ -185,6 +204,12 @@ export interface Session {
   setModel: (favorite: Favorite) => void;
   /** Advance the reasoning effort for the next prompt (wraps around). */
   cycleEffort: () => void;
+  /** Permission mode the next prompt runs under; undefined until the server config is loaded. */
+  permissionMode: () => PermissionMode | undefined;
+  /** Change the permission mode: on the thread right away, or for the draft's launch. */
+  setPermissionMode: (mode: PermissionMode) => void;
+  /** Answer a pending approval request. */
+  respondToApproval: (requestId: string, decision: ApprovalDecision) => void;
   /** Settle the attached thread (mark it done). */
   settle: () => void;
   /** Snooze the attached thread until `until`. */

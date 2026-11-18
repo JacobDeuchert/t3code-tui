@@ -16,6 +16,7 @@ const events: NetEvents = {
   onPromptCache: () => undefined,
   onModel: (label, effort) =>
     console.log("model:", label, effort ? `effort ${effort.value} [${effort.choices.join(",")}]` : "no effort"),
+  onApproval: (request) => console.log("approval:", request ? `${request.title} · ${request.detail ?? ""}` : "none"),
   onNote: (note) => console.log("note:", note),
   onError: (error) => console.log("error:", error),
 };

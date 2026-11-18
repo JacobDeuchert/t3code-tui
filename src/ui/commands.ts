@@ -12,13 +12,14 @@ export const SLASH_COMMANDS = [
   { name: "settle-new", description: "Settle this thread and start a new one" },
   { name: "snooze", description: "Snooze this thread: pick a time, or /snooze 2h | 18:00 | monday" },
   { name: "model", description: "Switch to one of your favorite models" },
+  { name: "permission", description: "Set the permission mode: pick one, or /permission ask | edits | auto | full" },
   { name: "status", description: "Show connection, thread, model and key bindings" },
 ] as const satisfies readonly SlashCommand[];
 
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];
 
 /** Commands that take text after the name; the rest must stand alone. */
-const COMMANDS_WITH_ARG: ReadonlySet<SlashCommandName> = new Set(["snooze"]);
+const COMMANDS_WITH_ARG: ReadonlySet<SlashCommandName> = new Set(["snooze", "permission"]);
 
 export interface SlashCommandInvocation {
   name: SlashCommandName;

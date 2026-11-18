@@ -17,6 +17,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   ProjectId,
   ProviderInstanceId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -45,6 +46,7 @@ import {
   modelLabel,
   nextEffort,
   normalizeWorkspacePath,
+  pendingApproval,
   promptCacheExpiry,
   resolveEffort,
   resolveModel,
@@ -64,6 +66,7 @@ import type {
   ModelCandidate,
   ModelChoice,
   NetEvents,
+  PermissionMode,
   Session,
 } from "./types.js";
 import { turnItemToWorkLogLine } from "./worklog.js";
@@ -188,12 +191,16 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let lastBackgroundWork: string | undefined;
   let lastTitle: string | undefined;
   let lastModelKey: string | undefined;
+  /** Request id of the approval last shown; "" when none. */
+  let lastApprovalId = "";
   /** User-chosen effort not yet stored on the thread; cleared once the server echoes it. */
   let effortOverride = opts.effort;
   /** Model a draft launches with: the configured one, or a `/model` pick. */
   let draftChoice: ModelChoice | undefined = opts.modelChoice;
   /** `/model` pick for an existing thread, sent with the next prompt; cleared once echoed. */
   let modelOverride: { readonly instanceId: string; readonly model: string } | undefined;
+  /** `/permission` pick for drafts; kept across /new like a session preference. */
+  let draftPermissionMode: PermissionMode | undefined;
   const ownMessageIds = new Set<string>();
   const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
@@ -291,6 +298,14 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onBackgroundWork(summary);
   };
 
+  const emitApproval = () => {
+    const request = pendingApproval(projection);
+    const id = request?.requestId ?? "";
+    if (id === lastApprovalId) return;
+    lastApprovalId = id;
+    events.onApproval(request);
+  };
+
   /** Forget everything about the current thread (before switching or drafting). */
   const resetThreadState = () => {
     activeThreadFiber?.interruptUnsafe();
@@ -305,6 +320,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     lastModelKey = undefined;
     effortOverride = undefined;
     modelOverride = undefined;
+    emitApproval();
   };
 
   /** Effort to use with `next`: the favorite's, else the current one if `next` offers it. */
@@ -455,6 +471,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         }
       }
       emitContextWindow(latestUsage);
+      emitApproval();
       return;
     }
     if (threadSequence !== undefined && item.sequence <= threadSequence) return;
@@ -470,6 +487,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id));
     }
     emitTitle(next.thread.title);
+    if (event.type === "runtime-request.updated" || event.type === "turn-item.updated") emitApproval();
   };
 
   async function ensureProject(commands: Commands): Promise<OrchestrationProjectShell> {
@@ -729,7 +747,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
                 model: selected.model,
                 ...(options ? { options } : {}),
               },
-              runtimeMode: runtimeModeFor(config, selected.instanceId),
+              runtimeMode: draftPermissionMode ?? runtimeModeFor(config, selected.instanceId),
               interactionMode: "default",
               workspaceStrategy: { type: "root" },
               initialMessage: { messageId, text, attachments: await persistImages(id) },
@@ -847,6 +865,46 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
       effortOverride = nextEffort(effort);
       emitModel();
+    },
+    permissionMode: () => {
+      if (threadId !== undefined) return shellThread()?.runtimeMode;
+      if (draftPermissionMode) return draftPermissionMode;
+      const selection = currentSelection();
+      return config && selection ? runtimeModeFor(config, selection.instanceId) : undefined;
+    },
+    setPermissionMode: (mode) => {
+      if (threadId === undefined) {
+        draftPermissionMode = mode;
+        return;
+      }
+      const target = threadId;
+      enqueue(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot change permissions");
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — permission mode was not changed");
+        await commands.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+          runtimeMode: mode,
+        });
+      });
+    },
+    respondToApproval: (requestId, decision) => {
+      const target = threadId;
+      enqueue(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot answer approvals");
+        if (!target) return;
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — approval answer was not sent");
+        await commands.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+          requestId: RuntimeRequestId.make(requestId),
+          decision,
+        });
+      });
     },
     settle: () => {
       // Capture the thread now: a following newThread() clears it before this runs.

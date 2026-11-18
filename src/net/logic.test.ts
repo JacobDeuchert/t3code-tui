@@ -9,6 +9,7 @@ import {
   latestThreadForProject,
   modelChangeBlockReason,
   nextEffort,
+  pendingApproval,
   promptCacheExpiry,
   resolveEffort,
   resolveModel,
@@ -418,4 +419,56 @@ test("threadSupportsProviderHandoff follows the session capability, else the thr
     false,
   );
   assert.equal(threadSupportsProviderHandoff(undefined), false);
+});
+
+test("pendingApproval returns the oldest answerable pending approval", () => {
+  const request = (id: string, status: string, capability = "live") => ({
+    id,
+    status,
+    responseCapability: capability === "live" ? { type: "live", providerSessionId: "s" } : { type: capability, reason: "gone" },
+  });
+  const approval = (requestId: string, ordinal: number, extra: Record<string, unknown> = {}) => ({
+    type: "approval_request",
+    requestId,
+    ordinal,
+    requestKind: "command",
+    prompt: `cmd ${requestId}`,
+    title: null,
+    ...extra,
+  });
+  const projection = (requests: unknown[], items: unknown[]) =>
+    ({ runtimeRequests: requests, turnItems: items }) as unknown as Parameters<typeof pendingApproval>[0];
+
+  assert.equal(pendingApproval(undefined), undefined);
+  assert.equal(pendingApproval(projection([request("r1", "resolved")], [approval("r1", 1)])), undefined);
+  assert.equal(pendingApproval(projection([request("r1", "pending", "not_resumable")], [approval("r1", 1)])), undefined);
+
+  const oldest = pendingApproval(
+    projection(
+      [request("r1", "pending"), request("r2", "pending")],
+      [{ type: "assistant_message", ordinal: 0 }, approval("r2", 5), approval("r1", 3, { reason: "outside workspace" })],
+    ),
+  );
+  assert.equal(oldest?.requestId, "r1");
+  assert.equal(oldest?.title, "Run command");
+  assert.equal(oldest?.detail, "cmd r1");
+  assert.equal(oldest?.reason, "outside workspace");
+  assert.deepEqual(oldest?.options.map((option) => option.decision), ["accept", "acceptForSession", "decline"]);
+
+  const custom = pendingApproval(
+    projection(
+      [request("r3", "pending")],
+      [approval("r3", 1, {
+        requestKind: "file-change",
+        fullAccessOverride: "ask_rule",
+        options: [{ decision: "accept", label: "Apply" }, { decision: "cancel", label: "Stop", warning: "ends the turn" }],
+      })],
+    ),
+  );
+  assert.equal(custom?.title, "Edit file");
+  assert.match(custom?.reason ?? "", /ask rules/);
+  assert.deepEqual(custom?.options, [
+    { decision: "accept", label: "Apply" },
+    { decision: "cancel", label: "Stop", warning: "ends the turn" },
+  ]);
 });

@@ -23,6 +23,7 @@ import { connect } from "../net/session.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
 import { formatWake, parseSnooze } from "../ui/snooze.js";
+import { parsePermissionMode, permissionLabel, PERMISSION_OPTIONS } from "../ui/permission.js";
 
 const HELP = `t3code-tui — terminal client for a t3code server (bin: t3t)
 
@@ -39,8 +40,11 @@ usage:
 commands: /resume switch to another thread in this folder · /new start a new thread
           /settle-new settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
+          /permission [ask|edits|auto|full] set the permission mode
 
 keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
+      Ctrl+S stash the prompt (it returns after the next prompt or command)
+      approvals: 1-9 or ↑↓ Enter to answer · Esc deny
       Ctrl+C Ctrl+C / Ctrl+D quit (detach)
       plus any [[panels]] keys from config.toml (herdr floating panels)`;
 
@@ -265,6 +269,29 @@ export async function main(): Promise<void> {
           showBanner(settled ? "new (previous thread settled)" : "new");
           return;
         }
+        case "permission": {
+          const apply = (mode: string) => {
+            const known = parsePermissionMode(mode);
+            if (!known) {
+              const names = PERMISSION_OPTIONS.map((option) => option.aliases[0] ?? option.mode);
+              app.addNote(`unknown permission mode "${mode}" — try ${names.join(", ")}`);
+              return;
+            }
+            if (known === current.permissionMode()) {
+              app.addNote(`permission mode is already ${permissionLabel(known)}`);
+              return;
+            }
+            current.setPermissionMode(known);
+            app.addNote(
+              current.hasThread()
+                ? `permission mode: ${permissionLabel(known)}`
+                : `permission mode: ${permissionLabel(known)} (applies when the thread starts)`,
+            );
+          };
+          if (arg !== undefined) apply(arg);
+          else void app.pickPermission(current.permissionMode()).then((mode) => mode && apply(mode));
+          return;
+        }
         case "model": {
           if (favorites.length === 0) {
             app.addNote("no models to pick — add [[favorites]] to ~/.config/t3code-tui/config.toml");
@@ -289,6 +316,7 @@ export async function main(): Promise<void> {
         }
       }
     },
+    onApprovalDecision: (requestId, decision) => session?.respondToApproval(requestId, decision),
     onKeyAction: (key) => {
       const panel = panelsByKey.get(key);
       if (!panel) return;
@@ -337,8 +365,8 @@ export async function main(): Promise<void> {
   }
   const hints = [
     "Enter send · Esc interrupt · Ctrl+X cycle effort",
-    "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
-    "/resume switch thread · /new new thread · /model switch model · /status this info",
+    "Ctrl+S stash prompt · Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
+    "/resume switch thread · /new new thread · /model switch model · /permission mode · /status this info",
   ];
   function showBanner(thread: string): void {
     app.showWelcome({
@@ -367,6 +395,9 @@ export async function main(): Promise<void> {
         ["thread", thread ? thread.title || "untitled" : "new (draft)"],
         ...(thread ? [["id", thread.id] as [string, string]] : []),
         ...app.statusRows(),
+        ...(session?.permissionMode()
+          ? [["permission", permissionLabel(session.permissionMode()!)] as [string, string]]
+          : []),
         ...panelRows,
       ],
       hints,
@@ -422,6 +453,7 @@ export async function main(): Promise<void> {
           app.setModelLabel(label);
           app.setEffort(effort?.value ?? null);
         },
+        onApproval: (request) => app.setApproval(request),
         onNote: (text) => app.addNote(text),
         onError: (text) => {
           app.setState("error");
