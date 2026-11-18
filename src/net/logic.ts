@@ -545,3 +545,47 @@ export function pendingApproval(projection: ApprovalProjection | undefined): App
         : DEFAULT_APPROVAL_OPTIONS,
   };
 }
+
+/** Upstream VISIT_DISPATCH_THROTTLE_MS: visits at most this often while a run streams. */
+export const VISIT_THROTTLE_MS = 10_000;
+
+export type VisitPlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "now"; readonly visitedAt: string }
+  | { readonly kind: "later"; readonly delayMs: number };
+
+/**
+ * The visit to record for the shown thread, after upstream's
+ * createThreadVisitTracker (client-runtime threadVisits.ts) minus opens and
+ * search ranking. The read watermark is the thread's updatedAt, or a snooze
+ * end that passed after it (the thread woke). A finished run not seen yet,
+ * or a wake, goes out at once; other updates at most every VISIT_THROTTLE_MS.
+ * `lastDispatched` keeps a mark-unread from elsewhere sticky: a watermark
+ * already sent is not sent again.
+ */
+export function planVisit(
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "updatedAt" | "lastVisitedAt" | "latestRunCompletedAt" | "snoozedUntil"
+  >,
+  state: { readonly lastDispatched: number | undefined; readonly lastDispatchAt: number; readonly now: number },
+): VisitPlan {
+  // Servers without visit tracking leave lastVisitedAt undefined.
+  if (shell.lastVisitedAt === undefined) return { kind: "none" };
+  const updated = DateTime.toEpochMillis(shell.updatedAt);
+  const snoozeEnd = shell.snoozedUntil ? DateTime.toEpochMillis(shell.snoozedUntil) : undefined;
+  const woke = snoozeEnd !== undefined && snoozeEnd <= state.now && snoozeEnd > updated;
+  const at = woke ? snoozeEnd : updated;
+  const visited = shell.lastVisitedAt ? DateTime.toEpochMillis(shell.lastVisitedAt) : undefined;
+  if (visited !== undefined && visited >= at) return { kind: "none" };
+  if (state.lastDispatched !== undefined && state.lastDispatched >= at) return { kind: "none" };
+  const completed = shell.latestRunCompletedAt
+    ? DateTime.toEpochMillis(shell.latestRunCompletedAt)
+    : undefined;
+  const unseenCompletion = completed !== undefined && (visited === undefined || completed > visited);
+  const elapsed = state.now - state.lastDispatchAt;
+  if (unseenCompletion || woke || elapsed >= VISIT_THROTTLE_MS) {
+    return { kind: "now", visitedAt: new Date(at).toISOString() };
+  }
+  return { kind: "later", delayMs: VISIT_THROTTLE_MS - elapsed };
+}

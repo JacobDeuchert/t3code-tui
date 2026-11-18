@@ -52,6 +52,8 @@ export interface AppHandlers {
   onApprovalDecision: (requestId: string, decision: ApprovalDecision) => void;
   /** Fired for a key registered via `bindKey`; the id is caller-defined. */
   onKeyAction?: (id: string) => void;
+  /** The terminal (herdr pane) gained or lost focus. */
+  onFocus?: (focused: boolean) => void;
 }
 
 const STATE_LABEL: Record<SessionState, string> = {
@@ -65,6 +67,11 @@ const STATE_LABEL: Record<SessionState, string> = {
 
 const DOUBLE_CTRL_C_MS = 1500;
 const PASTE_START = "\x1b[200~";
+/** Focus reporting (DECSET 1004): the terminal then sends FOCUS_IN / FOCUS_OUT. */
+const FOCUS_REPORTING_ON = "\x1b[?1004h";
+const FOCUS_REPORTING_OFF = "\x1b[?1004l";
+const FOCUS_IN = "\x1b[I";
+const FOCUS_OUT = "\x1b[O";
 const PASTE_END = "\x1b[201~";
 const IMAGE_MARKER = /\[Image #(\d+)\]/g;
 
@@ -175,6 +182,7 @@ export class App {
 
   start(): void {
     this.tui.start();
+    this.tui.terminal.write(FOCUS_REPORTING_ON);
   }
 
   /**
@@ -193,6 +201,7 @@ export class App {
     }
     this.stopPromptCacheTimer();
     this.spinner?.stop();
+    this.tui.terminal.write(FOCUS_REPORTING_OFF);
     this.tui.stop();
   }
 
@@ -680,6 +689,10 @@ export class App {
   }
 
   private onGlobalInput(data: string): { consume?: boolean } | undefined {
+    if (data === FOCUS_IN || data === FOCUS_OUT) {
+      this.handlers.onFocus?.(data === FOCUS_IN);
+      return { consume: true };
+    }
     // Kitty protocol delivers release/repeat events too; only act on presses.
     if (isKeyRelease(data)) return undefined;
     // Pasted image paths (herdr --remote's clipboard bridge, file drops) become attachments.

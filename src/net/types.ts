@@ -172,6 +172,12 @@ export interface ConnectOptions {
   promptCacheTtl?: PromptCacheTtlLookup;
   /** Internal diagnostics mode: subscribe/read config only; never resolve or create a project. */
   readOnly?: boolean;
+  /**
+   * Whether the user is looking at this session (terminal focus). Visits,
+   * which mark the thread read on the server, are recorded only then.
+   * Defaults to always.
+   */
+  viewing?: () => boolean;
 }
 
 /** An image to upload with a prompt. */
@@ -216,6 +222,8 @@ export interface Session {
   snooze: (until: Date) => void;
   /** Interrupt the running turn. */
   interrupt: () => void;
+  /** `viewing` changed: record a visit now if the user came back. */
+  viewingChanged: () => void;
   /** Detach: close the socket, leave the agent running. */
   close: () => Promise<void>;
   /** True once the thread exists on the server (false while drafting). */
