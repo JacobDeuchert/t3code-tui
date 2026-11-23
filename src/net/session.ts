@@ -19,6 +19,7 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   ThreadId,
+  isProviderNativeSubagentThread,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2ProviderTurn,
@@ -38,6 +39,7 @@ import {
 import {
   ACTIVE_RUN_STATUSES,
   deriveThreadState,
+  listSubagents,
   summarizeBackgroundWork,
   favoriteUnavailableReason,
   findProjectForWorkspace,
@@ -221,6 +223,14 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let visitDispatched: number | undefined;
   let visitDispatchAt = 0;
   let visitTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Subagent child thread shown in place of the thread's transcript; undefined = the thread. */
+  let viewId: ThreadId | undefined;
+  let viewProjection: OrchestrationV2ThreadProjection | undefined;
+  let viewSequence: number | undefined;
+  let viewFiber: Fiber.Fiber<void, unknown> | undefined;
+  let activeSubscribeView: ((id: ThreadId) => void) | undefined;
+  const viewRenderedUsers = new Set<string>();
+  let lastSubagentsKey = "[]";
   const ownMessageIds = new Set<string>();
   const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
@@ -368,8 +378,27 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onApproval(request);
   };
 
+  const emitSubagents = () => {
+    const rows = listSubagents(projection, { recentOnly: true, ...(viewId ? { keep: viewId } : {}) });
+    const key = JSON.stringify(rows);
+    if (key === lastSubagentsKey) return;
+    lastSubagentsKey = key;
+    events.onSubagents(rows);
+  };
+
+  /** Drop the subagent view (its subscription and state); the thread's own stays. */
+  const stopView = () => {
+    viewFiber?.interruptUnsafe();
+    viewFiber = undefined;
+    viewId = undefined;
+    viewProjection = undefined;
+    viewSequence = undefined;
+    viewRenderedUsers.clear();
+  };
+
   /** Forget everything about the current thread (before switching or drafting). */
   const resetThreadState = () => {
+    stopView();
     activeThreadFiber?.interruptUnsafe();
     activeThreadFiber = undefined;
     projection = undefined;
@@ -383,6 +412,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     effortOverride = undefined;
     modelOverride = undefined;
     emitApproval();
+    emitSubagents();
   };
 
   /** Effort to use with `next`: the favorite's, else the current one if `next` offers it. */
@@ -482,16 +512,19 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   /**
    * Render (or update in place) one timeline row. Idempotent per item.
    * `live` is false while replaying a snapshot, whose reasoning is history.
+   * `view` marks rows of the viewed subagent rather than of the thread.
    */
-  const renderTurnItem = (item: OrchestrationV2TurnItem, live: boolean) => {
+  const renderTurnItem = (item: OrchestrationV2TurnItem, live: boolean, view = false) => {
     // Nested rows (e.g. a subagent's own tool calls) stay behind their parent line.
     if (item.parentItemId !== null) return;
     switch (item.type) {
-      case "user_message":
-        if (renderedUserMessages.has(item.messageId)) return;
-        renderedUserMessages.add(item.messageId);
+      case "user_message": {
+        const rendered = view ? viewRenderedUsers : renderedUserMessages;
+        if (rendered.has(item.messageId)) return;
+        rendered.add(item.messageId);
         if (!ownMessageIds.delete(item.messageId)) events.onUserMessage(item.messageId, item.text);
         return;
+      }
       case "assistant_message":
         // Items carry the full text so far; the UI replaces rather than appends.
         if (item.text.length > 0) events.onAssistantMessage(item.messageId, item.text, false);
@@ -524,8 +557,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       projection = item.projection;
       threadSequence = item.snapshotSequence;
       emitTitle(projection.thread.title);
-      const rows = [...projection.visibleTurnItems].sort((a, b) => a.position - b.position);
-      for (const row of rows) renderTurnItem(row.item, false);
+      // While a subagent is viewed, the thread's rows wait; leaving the view replays them.
+      if (viewId === undefined) replayThread();
       let latestUsage: OrchestrationV2ProviderTurn | undefined;
       for (const turn of projection.providerTurns) {
         const updatedAt = turn.tokenUsage?.updatedAt;
@@ -535,6 +568,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
       emitContextWindow(latestUsage);
       emitApproval();
+      emitSubagents();
       return;
     }
     if (threadSequence !== undefined && item.sequence <= threadSequence) return;
@@ -545,12 +579,46 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     projection = next;
     if (event.type === "turn-item.updated") {
       const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
-      if (visible) renderTurnItem(event.payload, true);
+      if (visible && viewId === undefined) renderTurnItem(event.payload, true);
     } else if (event.type === "provider-turn.updated") {
       emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id));
     }
     emitTitle(next.thread.title);
     if (event.type === "runtime-request.updated" || event.type === "turn-item.updated") emitApproval();
+    if (event.type === "subagent.updated" || event.type.startsWith("run.")) emitSubagents();
+  };
+
+  /** Render the thread's rows from its projection (snapshot, or back from a subagent view). */
+  function replayThread(): void {
+    if (!projection) return;
+    const rows = [...projection.visibleTurnItems].sort((a, b) => a.position - b.position);
+    for (const row of rows) renderTurnItem(row.item, false);
+  }
+
+  /** The viewed subagent's stream: rendered like the thread's, but nothing else of it applies. */
+  const handleViewItem = (item: OrchestrationV2ThreadStreamItem) => {
+    if (item.kind === "synchronized") return;
+    if (item.kind === "unknown-event") {
+      viewSequence = Math.max(viewSequence ?? 0, item.sequence);
+      return;
+    }
+    if (item.kind === "snapshot") {
+      viewProjection = item.projection;
+      viewSequence = item.snapshotSequence;
+      const rows = [...viewProjection.visibleTurnItems].sort((a, b) => a.position - b.position);
+      for (const row of rows) renderTurnItem(row.item, false, true);
+      return;
+    }
+    if (viewSequence !== undefined && item.sequence <= viewSequence) return;
+    viewSequence = item.sequence;
+    const event = item.event;
+    const next = applyOrchestrationV2ProjectionEvent(viewProjection ?? null, event);
+    if (!next) return;
+    viewProjection = next;
+    if (event.type === "turn-item.updated") {
+      const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
+      if (visible) renderTurnItem(event.payload, true, true);
+    }
   };
 
   async function ensureProject(commands: Commands): Promise<OrchestrationProjectShell> {
@@ -616,6 +684,29 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
               Effect.sync(() => {
                 if (generation === attemptGeneration && !Cause.hasInterruptsOnly(cause)) {
                   controller.abort();
+                }
+              }),
+            ),
+          ),
+        );
+      };
+      activeSubscribeView = (id) => {
+        viewFiber?.interruptUnsafe();
+        const input =
+          viewSequence === undefined ? { threadId: id } : { threadId: id, afterSequence: viewSequence };
+        viewFiber = Effect.runFork(
+          client["orchestration.subscribeThread"](input).pipe(
+            Stream.runForEach((item) =>
+              Effect.sync(() => {
+                if (viewId === id) handleViewItem(item);
+              }),
+            ),
+            // A dead socket also ends the thread's own stream, which reconnects both.
+            // Anything else (e.g. the child thread is gone) only ends the view.
+            Effect.onError((cause) =>
+              Effect.sync(() => {
+                if (viewId === id && !Cause.hasInterruptsOnly(cause)) {
+                  events.onNote(`subagent transcript unavailable: ${errorMessage(Cause.squash(cause))}`);
                 }
               }),
             ),
@@ -690,6 +781,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
 
       if (threadId) activeSubscribeThread(threadId);
+      if (viewId) activeSubscribeView(viewId);
       everConnected = true;
       readyResolve();
       // Config may have changed across a reconnect (models, effort choices).
@@ -704,6 +796,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       if (generation === attemptGeneration) {
         activeCommands = undefined;
         activeSubscribeThread = undefined;
+        activeSubscribeView = undefined;
       }
     }
   };
@@ -766,6 +859,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     currentThread: () =>
       threadId === undefined ? undefined : { id: threadId, title: shellThread()?.title ?? "" },
     sendPrompt: (text, images = []) => {
+      // Decide now: the user may leave the subagent view before the queue gets here.
+      const viewTarget = viewId;
+      const viewThread = viewProjection?.thread;
+      const viewRuns = viewProjection?.runs;
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot send prompts");
         const commands = activeCommands;
@@ -783,6 +880,35 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
                   attachments: images.map((image) => ({ type: "image" as const, ...image })),
                 })
               ).attachments;
+        if (viewTarget !== undefined) {
+          // Upstream's rule: provider-native children can't take messages; T3-owned ones can.
+          if (viewThread && isProviderNativeSubagentThread(viewThread)) {
+            throw new Error("this subagent belongs to the provider and can't take messages");
+          }
+          const childActive = viewRuns?.some((run) => ACTIVE_RUN_STATUSES.has(run.status)) === true;
+          const serverResolves = config.environment?.capabilities?.serverResolvedCommandContext === true;
+          ownMessageIds.add(messageId);
+          try {
+            // The child keeps its own model; only the text goes there.
+            await commands.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(randomUUID()),
+              createdBy: "user",
+              creationSource: CREATION_SOURCE,
+              threadId: viewTarget,
+              messageId,
+              text,
+              attachments: await persistImages(viewTarget),
+              ...(serverResolves ? { deliveryIntent: "auto" as const } : {}),
+              dispatchMode:
+                serverResolves || !childActive ? { type: "start_immediately" } : { type: "queue_after_active" },
+            });
+          } catch (error) {
+            ownMessageIds.delete(messageId);
+            throw error;
+          }
+          return;
+        }
         ownMessageIds.add(messageId);
         try {
           if (threadId === undefined) {
@@ -1017,13 +1143,32 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         });
       });
     },
+    viewSubagent: (id) => {
+      if (id === undefined) {
+        if (viewId === undefined) return;
+        stopView();
+        // The transcript was reset: show every row again, own unechoed prompts included.
+        renderedUserMessages.clear();
+        ownMessageIds.clear();
+        replayThread();
+        emitSubagents();
+        return;
+      }
+      stopView();
+      viewId = ThreadId.make(id);
+      activeSubscribeView?.(viewId);
+      emitSubagents();
+    },
+    allSubagents: () => listSubagents(projection),
     viewingChanged: () => trackVisit(),
     close: async () => {
       closed = true;
       if (visitTimer !== undefined) clearTimeout(visitTimer);
       activeCommands = undefined;
       activeSubscribeThread = undefined;
+      activeSubscribeView = undefined;
       activeThreadFiber?.interruptUnsafe();
+      viewFiber?.interruptUnsafe();
       currentAbort?.abort();
       await supervisor;
     },

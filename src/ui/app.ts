@@ -22,6 +22,7 @@ import type {
   ModelCandidate,
   PermissionMode,
   PromptImage,
+  SubagentInfo,
   ThreadCandidate,
 } from "../net/types.js";
 import { PERMISSION_OPTIONS } from "./permission.js";
@@ -32,6 +33,7 @@ import { modelItems, Picker, threadItems } from "./picker.js";
 import { parseSlashCommand, SlashCommandProvider, type SlashCommandInvocation } from "./commands.js";
 import { copyWithClipboardTool, osc52 } from "./clipboard.js";
 import { formatWake, type SnoozeOption, snoozePresets } from "./snooze.js";
+import { formatDuration as formatElapsed, SubagentPanel } from "./subagents.js";
 
 export type SessionState =
   | "connecting"
@@ -55,6 +57,8 @@ export interface AppHandlers {
   onKeyAction?: (id: string) => void;
   /** The terminal (herdr pane) gained or lost focus. */
   onFocus?: (focused: boolean) => void;
+  /** Show a subagent's transcript, or (undefined) the main thread again. */
+  onViewThread: (subagent: SubagentInfo | undefined) => void;
 }
 
 const STATE_LABEL: Record<SessionState, string> = {
@@ -81,16 +85,6 @@ function formatTokens(count: number): string {
   if (count >= 10_000) return `${Math.round(count / 1000)}k`;
   if (count >= 1_000) return `${(count / 1000).toFixed(1)}k`;
   return String(count);
-}
-
-function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) return `${h}h${String(m).padStart(2, "0")}m`;
-  if (m > 0) return `${m}m${String(s).padStart(2, "0")}s`;
-  return `${s}s`;
 }
 
 /** "4:05" / "1:02:05" — a clock that counts down without changing width every minute. */
@@ -155,6 +149,8 @@ export class App {
   private approval: ApprovalRequest | undefined;
   /** Answered request ids, so the prompt doesn't come back before the server catches up. */
   private answeredApprovals = new Set<string>();
+  /** Subagents below the status line; also knows which one is being viewed. */
+  private subagents = new SubagentPanel();
 
   constructor(handlers: AppHandlers) {
     this.handlers = handlers;
@@ -164,11 +160,17 @@ export class App {
     this.editor.onSubmit = (text) => {
       const trimmed = text.trim();
       if (trimmed.length === 0) return;
+      const command = parseSlashCommand(trimmed);
+      // Provider-native subagents can't take messages; the prompt stays for the main thread.
+      const viewing = this.subagents.getViewing();
+      if (!command && viewing && !viewing.canMessage) {
+        this.addNote("this provider subagent can't take messages — Esc returns to the main thread");
+        return;
+      }
       this.editor.setText("");
       this.editor.addToHistory(trimmed);
       const images = this.takeImages(trimmed);
       this.popStash();
-      const command = parseSlashCommand(trimmed);
       if (command) handlers.onCommand(command);
       else handlers.onSubmit(trimmed, images);
     };
@@ -226,6 +228,31 @@ export class App {
   setEffort(effort: string | null): void {
     this.effort = effort;
     this.renderStatus();
+  }
+
+  /** The thread's subagents to list below the status line (spawn order). */
+  setSubagents(rows: readonly SubagentInfo[]): void {
+    this.subagents.setRows(rows);
+    this.mountBottom();
+  }
+
+  /** Every subagent of the thread (`/agents`); resolves the chosen one. */
+  async pickSubagent(rows: readonly SubagentInfo[]): Promise<SubagentInfo | undefined> {
+    const viewing = this.subagents.getViewing()?.threadId;
+    const id = await this.pick(
+      "View a subagent",
+      rows.map((row) => ({
+        value: row.threadId,
+        label: (row.threadId === viewing ? "● " : "  ") + row.title,
+        description: [
+          row.status,
+          row.startedAt === undefined ? undefined : formatElapsed((row.completedAt ?? Date.now()) - row.startedAt),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      })),
+    );
+    return rows.find((row) => row.threadId === id);
   }
 
   /** Work the thread left running ("1 subagent, 2 shells"); undefined hides it. */
@@ -458,8 +485,11 @@ export class App {
   /**
    * Drop the whole transcript before showing another thread. The forced full
    * render clears the screen and scrollback, so the old thread doesn't linger.
+   * `viewing` is the subagent shown next; undefined = a main thread.
    */
-  resetTranscript(): void {
+  resetTranscript(viewing?: SubagentInfo): void {
+    this.subagents.blur();
+    this.subagents.setViewing(viewing);
     this.tui.clear();
     this.assistant.clear();
     this.activities.clear();
@@ -472,6 +502,13 @@ export class App {
     this.mountBottom();
     this.tui.setFocus(this.input);
     this.renderStatus();
+    if (viewing) {
+      this.addNote(
+        viewing.canMessage
+          ? `subagent · ${viewing.title} — prompts go to this subagent, Esc returns to the main thread`
+          : `provider subagent · ${viewing.title} — read-only, Esc returns to the main thread`,
+      );
+    }
     this.tui.requestRender(true);
   }
 
@@ -546,6 +583,8 @@ export class App {
   }
 
   private swapInput(next: Component): void {
+    // A picker or approval takes the keys; the list must not keep them.
+    this.subagents.blur();
     this.unmountBottom();
     this.input = next;
     this.mountBottom();
@@ -557,6 +596,7 @@ export class App {
     if (this.spinner) this.tui.removeChild(this.spinner);
     this.tui.removeChild(this.input);
     this.tui.removeChild(this.statusLine);
+    this.tui.removeChild(this.subagents);
   }
 
   /** (Re)append the bottom stack: thinking + spinner (while running), input, status line. */
@@ -566,6 +606,7 @@ export class App {
     if (this.spinner) this.tui.addChild(this.spinner);
     this.tui.addChild(this.input);
     this.tui.addChild(this.statusLine);
+    if (this.subagents.isVisible()) this.tui.addChild(this.subagents);
     this.tui.requestRender();
   }
 
@@ -582,7 +623,11 @@ export class App {
       this.spinner.setMessage(
         this.waitingOn !== undefined
           ? colors.accent(this.waitingOn) + (elapsed ? " " + dim(`(${elapsed})`) : "")
-          : colors.accent("Working…") + " " + dim(`(${elapsed ? elapsed + " · " : ""}esc to interrupt)`),
+          : colors.accent("Working…") +
+              " " +
+              dim(
+                `(${elapsed ? elapsed + " · " : ""}${this.subagents.getViewing() === undefined ? "esc to interrupt" : "main thread"})`,
+              ),
       );
     } else if (this.state !== "ready") {
       parts.push(STATE_LABEL[this.state]);
@@ -690,6 +735,43 @@ export class App {
     }
   }
 
+  /**
+   * Subagent navigation: ↓ on an empty prompt focuses the list; there ↑/↓
+   * move, Enter views, Esc (or typing) goes back to the prompt. Esc while
+   * viewing a subagent returns to the main thread (never interrupts it).
+   */
+  private subagentInput(data: string): { consume: true } | undefined {
+    const panel = this.subagents;
+    if (panel.isFocused()) {
+      if (matchesKey(data, "up") || matchesKey(data, "down")) {
+        panel.move(matchesKey(data, "up") ? -1 : 1);
+      } else if (matchesKey(data, "enter") || matchesKey(data, "return")) {
+        const target = panel.selected();
+        panel.blur();
+        if (target && target.row?.threadId !== panel.getViewing()?.threadId) this.handlers.onViewThread(target.row);
+      } else if (matchesKey(data, "escape")) {
+        panel.blur();
+      } else {
+        // Typing goes to the prompt.
+        panel.blur();
+        this.tui.requestRender();
+        return undefined;
+      }
+      this.tui.requestRender();
+      return { consume: true };
+    }
+    if (this.input !== this.editor) return undefined;
+    if (matchesKey(data, "down") && this.editor.getText().length === 0 && panel.focus()) {
+      this.tui.requestRender();
+      return { consume: true };
+    }
+    if (matchesKey(data, "escape") && panel.getViewing() !== undefined) {
+      this.handlers.onViewThread(undefined);
+      return { consume: true };
+    }
+    return undefined;
+  }
+
   private onGlobalInput(data: string): { consume?: boolean } | undefined {
     if (data === FOCUS_IN || data === FOCUS_OUT) {
       this.handlers.onFocus?.(data === FOCUS_IN);
@@ -716,6 +798,8 @@ export class App {
       this.pasteClipboardImage();
       return { consume: true };
     }
+    const subagentKey = this.subagentInput(data);
+    if (subagentKey) return subagentKey;
     if (matchesKey(data, "escape") && this.state === "running" && this.waitingOn === undefined) {
       this.handlers.onInterrupt();
       return { consume: true };

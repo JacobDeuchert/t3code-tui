@@ -11,6 +11,7 @@ export const SLASH_COMMANDS = [
   { name: "settle", description: "Settle this thread (mark it done)" },
   { name: "settle-new", description: "Settle this thread and start a new one" },
   { name: "snooze", description: "Snooze this thread: pick a time, or /snooze 2h | 18:00 | monday" },
+  { name: "agents", description: "View one of this thread's subagents (Esc returns)" },
   { name: "model", description: "Switch to one of your favorite models" },
   { name: "permission", description: "Set the permission mode: pick one, or /permission ask | edits | auto | full" },
   { name: "status", description: "Show connection, thread, model and key bindings" },

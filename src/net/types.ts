@@ -84,10 +84,37 @@ export interface NetEvents {
   onModel: (label: string, effort: EffortState | undefined) => void;
   /** The oldest approval waiting on the user; undefined once none is pending. */
   onApproval: (request: ApprovalRequest | undefined) => void;
+  /**
+   * Subagents of the attached thread worth showing below the status line:
+   * those still working, those of the latest run, and the one being viewed.
+   * Spawn order; empty when there are none.
+   */
+  onSubagents: (subagents: readonly SubagentInfo[]) => void;
   /** Non-fatal informational note for the transcript. */
   onNote: (text: string) => void;
   /** Fatal or user-actionable error. */
   onError: (text: string) => void;
+}
+
+export type SubagentStatus = "running" | "done" | "failed" | "stopped";
+
+/** A subagent with its own child thread, which `Session.viewSubagent` can show. */
+export interface SubagentInfo {
+  /** The child thread's id. */
+  threadId: string;
+  title: string;
+  status: SubagentStatus;
+  /** Latest progress note from the provider, if any. */
+  progress: string | undefined;
+  /** Epoch ms; undefined until it started. */
+  startedAt: number | undefined;
+  /** Epoch ms; undefined while it runs. */
+  completedAt: number | undefined;
+  /**
+   * Takes prompts: a T3-owned child (`delegate_task`). Provider-native ones
+   * (Claude's Agent tool, …) can't receive messages, like upstream's web UI.
+   */
+  canMessage: boolean;
 }
 
 export interface EffortState {
@@ -222,6 +249,15 @@ export interface Session {
   settle: () => void;
   /** Snooze the attached thread until `until`. */
   snooze: (until: Date) => void;
+  /**
+   * Show subagent `threadId`'s transcript in place of the thread's own, or
+   * (undefined) go back to the thread. Callers reset the transcript first.
+   * While viewing, prompts go to the subagent if it `canMessage`; the thread
+   * keeps its state, approvals and status.
+   */
+  viewSubagent: (threadId: string | undefined) => void;
+  /** Every subagent of the attached thread with a viewable child thread, spawn order. */
+  allSubagents: () => SubagentInfo[];
   /** Interrupt the running turn. */
   interrupt: () => void;
   /** `viewing` changed: record a visit now if the user came back. */

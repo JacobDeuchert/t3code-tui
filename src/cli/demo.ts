@@ -1,4 +1,5 @@
 import { App } from "../ui/app.js";
+import type { SubagentInfo } from "../net/types.js";
 
 const REPLY = `# Demo response
 
@@ -26,6 +27,7 @@ const DEMO_HINTS = [
   "Enter send · Esc interrupt · Ctrl+X cycle effort · Ctrl+S stash prompt",
   "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit",
   "/status this info · a prompt with \"approve\" asks for an approval",
+  "a prompt with \"agent\" spawns subagents: ↓ on an empty prompt selects one, Esc returns",
 ];
 
 export function runDemo(): void {
@@ -42,7 +44,40 @@ export function runDemo(): void {
   const DEMO_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
   let effortIndex = 2;
   let resumeAfterApproval: (() => void) | undefined;
+  let subagents: SubagentInfo[] = [];
+  let viewing: SubagentInfo | undefined;
+  /** Main transcript lines to replay when coming back from a subagent view. */
+  const mainLog: Array<() => void> = [];
+  const spawnSubagents = (): void => {
+    const now = Date.now();
+    subagents = [
+      { threadId: "demo-sub-1", title: "Explore the export dialog", status: "running", progress: "Reading src/export.ts", startedAt: now, completedAt: undefined, canMessage: false },
+      { threadId: "demo-sub-2", title: "Review the diff (delegate_task)", status: "running", progress: undefined, startedAt: now, completedAt: undefined, canMessage: true },
+    ];
+    app.setSubagents(subagents);
+    setTimeout(() => {
+      subagents = subagents.map((row, i) => (i === 1 ? { ...row, status: "done", completedAt: Date.now() } : row));
+      app.setSubagents(subagents);
+    }, 4000);
+    setTimeout(() => {
+      subagents = subagents.map((row) => (row.status === "running" ? { ...row, status: "done", completedAt: Date.now() } : row));
+      app.setSubagents(subagents);
+    }, 9000);
+  };
   const app = new App({
+    onViewThread: (row) => {
+      viewing = row;
+      app.resetTranscript(row);
+      if (row === undefined) {
+        for (const replay of mainLog) replay();
+        return;
+      }
+      const threadId = row.threadId;
+      app.addUserMessage(`(prompt from the main agent) ${row.title}`);
+      app.upsertActivity(`${threadId}-read`, "Read · src/export.ts");
+      app.upsertActivity(`${threadId}-grep`, "Grep · exportDialog");
+      app.assistantMessage(`${threadId}-reply`, "The export dialog lives in `src/export.ts`; nothing else imports it.", false);
+    },
     onApprovalDecision: (_requestId, decision) => {
       app.setApproval(undefined);
       const resume = resumeAfterApproval;
@@ -56,9 +91,16 @@ export function runDemo(): void {
       resume?.();
     },
     onSubmit: (text) => {
+      if (viewing) {
+        app.addUserMessage(text);
+        app.assistantMessage(`${viewing.threadId}-${nextMessageId++}`, "(demo subagent) Noted — on it.", false);
+        return;
+      }
       stopStreaming();
       app.addUserMessage(text);
+      mainLog.push(() => app.addUserMessage(text));
       app.setState("running");
+      if (/agent/i.test(text)) spawnSubagents();
 
       const messageId = `demo-${nextMessageId++}`;
       let offset = 0;

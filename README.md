@@ -33,6 +33,13 @@ pnpm dev -- --demo        # UI playground, no server needed
 Keys: `Enter` send · `Esc` interrupt turn · `Ctrl+C` clear prompt · `Ctrl+C Ctrl+C` quit
 (pure detach — the agent keeps running server-side; `t3t -c` to reattach).
 
+## Subagents
+
+The thread's subagents (running ones, and those of the latest turn) are listed below the
+status line. `↓` on an empty prompt selects one, `Enter` shows its transcript in place
+of the thread's, and `Esc` returns to the main thread. The subagent view is read-only.
+`/agents` picks from all subagents of the thread, older turns included.
+
 ## Images
 
 Pasting the path of a PNG/JPEG/GIF/WebP file (≤10 MiB) attaches it as `[Image #n]`;

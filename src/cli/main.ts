@@ -17,6 +17,7 @@ import type {
   ModelChoice,
   PromptCacheTtlLookup,
   Session,
+  SubagentInfo,
   ThreadState,
 } from "../net/types.js";
 import { connect, settleThread } from "../net/session.js";
@@ -213,6 +214,13 @@ export async function main(): Promise<void> {
     })();
   };
 
+  /** Show a subagent's transcript, or (undefined) the main thread's again. */
+  const viewThread = (subagent: SubagentInfo | undefined) => {
+    if (!session) return;
+    app.resetTranscript(subagent);
+    session.viewSubagent(subagent?.threadId);
+  };
+
   const app = new App({
     onSubmit: (text, images) => {
       app.addUserMessage(text);
@@ -242,6 +250,15 @@ export async function main(): Promise<void> {
             app.resetTranscript();
             current.switchThread(id);
           });
+          return;
+        }
+        case "agents": {
+          const rows = current.allSubagents();
+          if (rows.length === 0) {
+            app.addNote("this thread has no subagents to view");
+            return;
+          }
+          void app.pickSubagent(rows).then((row) => row && viewThread(row));
           return;
         }
         case "copy-id": {
@@ -362,6 +379,7 @@ export async function main(): Promise<void> {
           );
         });
     },
+    onViewThread: (id) => viewThread(id),
     onQuit: () => quit(),
     onFocus: (now) => {
       focused = now;
@@ -396,6 +414,7 @@ export async function main(): Promise<void> {
     "Enter send · Esc interrupt · Ctrl+X cycle effort",
     "Ctrl+S stash prompt · Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
     "/resume switch thread · /new new thread · /model switch model · /permission mode · /status this info",
+    "↓ on an empty prompt: subagents (Enter view, Esc back) · /agents all subagents",
   ];
   function showBanner(thread: string): void {
     app.showWelcome({
@@ -466,6 +485,7 @@ export async function main(): Promise<void> {
           if (detail) app.addNote(detail);
         },
         onBackgroundWork: (summary) => app.setBackgroundWork(summary),
+        onSubagents: (rows) => app.setSubagents(rows),
         onAssistantMessage: (id, content, streaming) =>
           app.assistantMessage(id, content, streaming),
         onReasoning: (key, text) => app.setThinking(key, text),

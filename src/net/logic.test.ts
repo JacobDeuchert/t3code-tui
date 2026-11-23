@@ -6,6 +6,7 @@ import {
   summarizeBackgroundWork,
   favoriteUnavailableReason,
   findThreadById,
+  listSubagents,
   latestThreadForProject,
   modelChangeBlockReason,
   nextEffort,
@@ -471,4 +472,38 @@ test("pendingApproval returns the oldest answerable pending approval", () => {
     { decision: "accept", label: "Apply" },
     { decision: "cancel", label: "Stop", warning: "ends the turn" },
   ]);
+});
+
+test("listSubagents keeps viewable subagents, latest record per child, spawn order", () => {
+  const at = (ms: number) => DateTime.makeUnsafe(ms);
+  const base = {
+    origin: "provider_native",
+    title: null,
+    prompt: "Look into\nthe export dialog",
+    progress: undefined,
+    completedAt: null,
+    updatedAt: at(0),
+  };
+  const projection = {
+    runs: [{ id: "r1", ordinal: 1 }, { id: "r2", ordinal: 2 }],
+    subagents: [
+      { ...base, childThreadId: "old", runId: "r1", status: "completed", startedAt: at(1), completedAt: at(5) },
+      { ...base, childThreadId: "busy", runId: "r1", status: "running", startedAt: at(2), title: "Busy one", origin: "app_owned" },
+      { ...base, childThreadId: null, runId: "r2", status: "running", startedAt: at(3) },
+      { ...base, childThreadId: "new", runId: "r2", status: "running", startedAt: at(4) },
+      { ...base, childThreadId: "new", runId: "r2", status: "interrupted", startedAt: at(4), completedAt: at(9) },
+    ],
+  } as never;
+  const all = listSubagents(projection);
+  assert.deepEqual(all.map((row) => [row.threadId, row.status]), [["old", "done"], ["busy", "running"], ["new", "stopped"]]);
+  assert.equal(all[0]?.title, "Look into");
+  assert.equal(all[1]?.title, "Busy one");
+  assert.equal(all[2]?.completedAt, 9);
+  assert.deepEqual(all.map((row) => row.canMessage), [false, true, false]);
+  assert.deepEqual(listSubagents(projection, { recentOnly: true }).map((row) => row.threadId), ["busy", "new"]);
+  assert.deepEqual(
+    listSubagents(projection, { recentOnly: true, keep: "old" }).map((row) => row.threadId),
+    ["old", "busy", "new"],
+  );
+  assert.deepEqual(listSubagents(undefined), []);
 });

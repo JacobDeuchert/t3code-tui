@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationProjectShell,
   OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   RuntimeMode,
@@ -14,6 +15,8 @@ import type {
   EffortState,
   ModelChoice,
   PromptCacheTtlLookup,
+  SubagentInfo,
+  SubagentStatus,
   ThreadState,
 } from "./types.js";
 
@@ -588,4 +591,88 @@ export function planVisit(
     return { kind: "now", visitedAt: new Date(at).toISOString() };
   }
   return { kind: "later", delayMs: VISIT_THROTTLE_MS - elapsed };
+}
+
+const SUBAGENT_STATUS: Record<OrchestrationV2Subagent["status"], SubagentStatus> = {
+  pending: "running",
+  running: "running",
+  waiting: "running",
+  idle: "done",
+  completed: "done",
+  failed: "failed",
+  cancelled: "stopped",
+  interrupted: "stopped",
+};
+
+const SUBAGENT_TITLE_MAX = 60;
+
+function subagentTitle(subagent: Pick<OrchestrationV2Subagent, "title" | "prompt">): string {
+  const text = (subagent.title?.trim() || subagent.prompt.split("\n").find((line) => line.trim()) || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length === 0) return "subagent";
+  return text.length > SUBAGENT_TITLE_MAX ? text.slice(0, SUBAGENT_TITLE_MAX - 1) + "…" : text;
+}
+
+type SubagentProjectionInput = {
+  readonly subagents: ReadonlyArray<
+    Pick<
+      OrchestrationV2Subagent,
+      | "childThreadId"
+      | "runId"
+      | "origin"
+      | "title"
+      | "prompt"
+      | "status"
+      | "progress"
+      | "startedAt"
+      | "completedAt"
+      | "updatedAt"
+    >
+  >;
+  readonly runs: ReadonlyArray<Pick<OrchestrationV2ThreadProjection["runs"][number], "id" | "ordinal">>;
+};
+
+/**
+ * Viewable subagents (those with a child thread), spawn order. With `recentOnly`,
+ * just those worth a row under the status line: still working, spawned by the
+ * latest run, or `keep` (the one being viewed).
+ */
+export function listSubagents(
+  projection: SubagentProjectionInput | undefined,
+  options: { readonly recentOnly?: boolean; readonly keep?: string } = {},
+): SubagentInfo[] {
+  if (!projection) return [];
+  let latestRun: { id: string; ordinal: number } | undefined;
+  for (const run of projection.runs) if (!latestRun || run.ordinal > latestRun.ordinal) latestRun = run;
+  const millis = (value: DateTime.Utc | null) => (value ? DateTime.toEpochMillis(value) : undefined);
+  const seen = new Set<string>();
+  const rows: Array<SubagentInfo & { order: number }> = [];
+  // Later records win: walk newest first and keep the first per child thread.
+  for (const subagent of [...projection.subagents].reverse()) {
+    const threadId = subagent.childThreadId;
+    if (threadId === null || seen.has(threadId)) continue;
+    seen.add(threadId);
+    const status = SUBAGENT_STATUS[subagent.status] ?? "done";
+    if (
+      options.recentOnly &&
+      status !== "running" &&
+      threadId !== options.keep &&
+      (latestRun === undefined || subagent.runId !== latestRun.id)
+    ) {
+      continue;
+    }
+    const startedAt = millis(subagent.startedAt);
+    rows.push({
+      threadId,
+      title: subagentTitle(subagent),
+      status,
+      progress: subagent.progress?.replace(/\s+/g, " ").trim() || undefined,
+      startedAt,
+      completedAt: status === "running" ? undefined : millis(subagent.completedAt),
+      canMessage: subagent.origin === "app_owned",
+      order: startedAt ?? DateTime.toEpochMillis(subagent.updatedAt),
+    });
+  }
+  return rows.sort((a, b) => a.order - b.order).map(({ order: _order, ...row }) => row);
 }
