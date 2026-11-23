@@ -148,6 +148,8 @@ export interface ThreadCandidate {
   state: ThreadState;
   /** Model label, e.g. "Claude / Opus 5". */
   model: string;
+  /** Marked done (upstream: settledOverride === "settled"). */
+  settled: boolean;
 }
 
 export interface ConnectOptions {

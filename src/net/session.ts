@@ -435,6 +435,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     activeAt: threadActivityMs(thread),
     state: deriveThreadState(thread).state,
     model: modelLabel(serverConfig, thread.modelSelection.instanceId, thread.modelSelection.model),
+    settled: thread.settledOverride === "settled",
   });
 
   const emitTitle = (title: string) => {

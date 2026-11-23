@@ -28,12 +28,25 @@ export function formatAge(ms: number, now = Date.now()): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-/** Resume picker rows: thread title, then state, age and model. */
+/**
+ * Resume picker rows: thread title, then state, age and model. Unsettled
+ * threads come first, settled ones below (each group keeps its order) and
+ * marked with a check.
+ */
 export function threadItems(candidates: readonly ThreadCandidate[], now = Date.now()): SelectItem[] {
-  return candidates.map((candidate) => ({
+  const ordered = [
+    ...candidates.filter((candidate) => !candidate.settled),
+    ...candidates.filter((candidate) => candidate.settled),
+  ];
+  return ordered.map((candidate) => ({
     value: candidate.id,
-    label: candidate.title,
-    description: [STATE_BADGE[candidate.state], formatAge(candidate.activeAt, now), candidate.model]
+    label: candidate.settled ? `✓ ${candidate.title}` : candidate.title,
+    description: [
+      candidate.settled && colors.muted("settled"),
+      STATE_BADGE[candidate.state],
+      formatAge(candidate.activeAt, now),
+      candidate.model,
+    ]
       .filter(Boolean)
       .join(" · "),
   }));
