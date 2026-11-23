@@ -115,6 +115,10 @@ export interface SubagentInfo {
    * (Claude's Agent tool, …) can't receive messages, like upstream's web UI.
    */
   canMessage: boolean;
+  /** "Provider / model" it runs on; undefined when the server doesn't say. */
+  model?: string;
+  /** Effort the subagent's model selection states, if any. */
+  effort?: string;
 }
 
 export interface EffortState {

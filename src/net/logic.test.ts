@@ -507,3 +507,59 @@ test("listSubagents keeps viewable subagents, latest record per child, spawn ord
   );
   assert.deepEqual(listSubagents(undefined), []);
 });
+
+test("listSubagents names each subagent's model: child thread, launch selection, raw slug, else none", () => {
+  const config = {
+    providers: [{
+      instanceId: "claude",
+      displayName: "Claude",
+      models: [
+        { slug: "opus", name: "Opus", capabilities: null },
+        {
+          slug: "sonnet",
+          name: "Sonnet",
+          capabilities: {
+            optionDescriptors: [
+              { id: "effort", type: "select", options: [{ id: "low", label: "Low" }, { id: "high", label: "High", isDefault: true }] },
+            ],
+          },
+        },
+      ],
+    }],
+  } as never;
+  const base = {
+    origin: "provider_native",
+    providerInstanceId: "claude",
+    title: null,
+    prompt: "x",
+    runId: "r1",
+    status: "running",
+    model: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe(0),
+  };
+  const projection = {
+    runs: [{ id: "r1", ordinal: 1 }],
+    subagents: [
+      { ...base, startedAt: DateTime.makeUnsafe(1), childThreadId: "switched", origin: "app_owned", modelSelection: { instanceId: "claude", model: "opus" } },
+      { ...base, startedAt: DateTime.makeUnsafe(2), childThreadId: "launched", modelSelection: { instanceId: "claude", model: "sonnet", options: [{ id: "effort", value: "low" }] } },
+      { ...base, startedAt: DateTime.makeUnsafe(3), childThreadId: "slug", model: "sonnet" },
+      { ...base, startedAt: DateTime.makeUnsafe(4), childThreadId: "inherits" },
+    ],
+  } as never;
+  const rows = listSubagents(projection, {
+    config,
+    threadSelection: (id) => (id === "switched" ? { instanceId: "claude", model: "sonnet" } : undefined),
+  });
+  assert.deepEqual(
+    rows.map((row) => [row.threadId, row.model, row.effort]),
+    [
+      ["switched", "Claude / Sonnet", undefined],
+      ["launched", "Claude / Sonnet", "low"],
+      ["slug", "Claude / Sonnet", undefined],
+      ["inherits", undefined, undefined],
+    ],
+  );
+  assert.equal(listSubagents(projection)[0]?.model, undefined);
+});

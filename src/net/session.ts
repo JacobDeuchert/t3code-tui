@@ -352,6 +352,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
 
   const emitShellState = () => {
     emitModel();
+    // A child thread may have switched models; its row shows the current one.
+    emitSubagents();
     const shell = shellThread();
     if (!shell) return;
     trackVisit();
@@ -379,7 +381,12 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   };
 
   const emitSubagents = () => {
-    const rows = listSubagents(projection, { recentOnly: true, ...(viewId ? { keep: viewId } : {}) });
+    const rows = listSubagents(projection, {
+      recentOnly: true,
+      ...(viewId ? { keep: viewId } : {}),
+      ...(config ? { config } : {}),
+      threadSelection: (id) => shellSnapshot?.threads.find((item) => item.id === id)?.modelSelection,
+    });
     const key = JSON.stringify(rows);
     if (key === lastSubagentsKey) return;
     lastSubagentsKey = key;
@@ -493,10 +500,27 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     emitShellState();
   };
 
-  const emitContextWindow = (turn: OrchestrationV2ProviderTurn | undefined) => {
+  /**
+   * Usage of the shown thread: the main one, or the viewed subagent's child thread
+   * (`view`). A subagent shows no cache countdown; it would read as the main thread's.
+   */
+  const latestUsageTurn = (source: OrchestrationV2ThreadProjection) => {
+    let latest: OrchestrationV2ProviderTurn | undefined;
+    for (const turn of source.providerTurns) {
+      const updatedAt = turn.tokenUsage?.updatedAt;
+      if (updatedAt && (!latest || updatedAt > latest.tokenUsage!.updatedAt)) latest = turn;
+    }
+    return latest;
+  };
+
+  const emitContextWindow = (turn: OrchestrationV2ProviderTurn | undefined, view = false) => {
     const usage = turn?.tokenUsage;
     if (!turn || !usage) return;
     events.onContextWindow(usage.usedTokens, usage.maxTokens ?? undefined);
+    if (view) {
+      events.onPromptCache(undefined, true);
+      return;
+    }
     const expiry =
       projection &&
       promptCacheExpiry({
@@ -558,15 +582,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       threadSequence = item.snapshotSequence;
       emitTitle(projection.thread.title);
       // While a subagent is viewed, the thread's rows wait; leaving the view replays them.
-      if (viewId === undefined) replayThread();
-      let latestUsage: OrchestrationV2ProviderTurn | undefined;
-      for (const turn of projection.providerTurns) {
-        const updatedAt = turn.tokenUsage?.updatedAt;
-        if (updatedAt && (!latestUsage || updatedAt > latestUsage.tokenUsage!.updatedAt)) {
-          latestUsage = turn;
-        }
+      if (viewId === undefined) {
+        replayThread();
+        emitContextWindow(latestUsageTurn(projection));
       }
-      emitContextWindow(latestUsage);
       emitApproval();
       emitSubagents();
       return;
@@ -580,7 +599,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     if (event.type === "turn-item.updated") {
       const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
       if (visible && viewId === undefined) renderTurnItem(event.payload, true);
-    } else if (event.type === "provider-turn.updated") {
+    } else if (event.type === "provider-turn.updated" && viewId === undefined) {
       emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id));
     }
     emitTitle(next.thread.title);
@@ -607,6 +626,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       viewSequence = item.snapshotSequence;
       const rows = [...viewProjection.visibleTurnItems].sort((a, b) => a.position - b.position);
       for (const row of rows) renderTurnItem(row.item, false, true);
+      // Provider-native subagents often record no usage of their own; then none shows.
+      emitContextWindow(latestUsageTurn(viewProjection), true);
       return;
     }
     if (viewSequence !== undefined && item.sequence <= viewSequence) return;
@@ -618,6 +639,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     if (event.type === "turn-item.updated") {
       const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
       if (visible) renderTurnItem(event.payload, true, true);
+    } else if (event.type === "provider-turn.updated") {
+      emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id), true);
     }
   };
 
@@ -1151,6 +1174,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         renderedUserMessages.clear();
         ownMessageIds.clear();
         replayThread();
+        if (projection) emitContextWindow(latestUsageTurn(projection));
         emitSubagents();
         return;
       }

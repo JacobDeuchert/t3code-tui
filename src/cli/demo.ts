@@ -52,7 +52,7 @@ export function runDemo(): void {
     const now = Date.now();
     subagents = [
       { threadId: "demo-sub-1", title: "Explore the export dialog", status: "running", progress: "Reading src/export.ts", startedAt: now, completedAt: undefined, canMessage: false },
-      { threadId: "demo-sub-2", title: "Review the diff (delegate_task)", status: "running", progress: undefined, startedAt: now, completedAt: undefined, canMessage: true },
+      { threadId: "demo-sub-2", title: "Review the diff (delegate_task)", status: "running", progress: undefined, startedAt: now, completedAt: undefined, canMessage: true, model: "codex / gpt-5.5", effort: "high" },
     ];
     app.setSubagents(subagents);
     setTimeout(() => {

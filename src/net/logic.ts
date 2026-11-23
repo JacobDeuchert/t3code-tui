@@ -628,10 +628,39 @@ type SubagentProjectionInput = {
       | "startedAt"
       | "completedAt"
       | "updatedAt"
+      | "providerInstanceId"
+      | "model"
+      | "modelSelection"
     >
   >;
   readonly runs: ReadonlyArray<Pick<OrchestrationV2ThreadProjection["runs"][number], "id" | "ordinal">>;
 };
+
+/**
+ * What a subagent runs on, when known: its child thread's model, else the one it
+ * was launched with. Provider-native ones often inherit and record none.
+ */
+function subagentModel(
+  subagent: SubagentProjectionInput["subagents"][number],
+  options: {
+    readonly config?: TuiServerConfig;
+    readonly threadSelection?: (threadId: string) => SelectionInput | undefined;
+  },
+): Pick<SubagentInfo, "model" | "effort"> {
+  const { config } = options;
+  if (!config) return {};
+  const selection: SelectionInput | undefined =
+    (subagent.childThreadId ? options.threadSelection?.(subagent.childThreadId) : undefined) ??
+    subagent.modelSelection ??
+    (subagent.model ? { instanceId: subagent.providerInstanceId, model: subagent.model } : undefined);
+  if (!selection) return {};
+  // Only an effort the record states: defaults would be a guess about the provider's choice.
+  const effort = resolveEffort(config, selection, undefined)?.stated;
+  return {
+    model: modelLabel(config, selection.instanceId, selection.model),
+    ...(effort ? { effort } : {}),
+  };
+}
 
 /**
  * Viewable subagents (those with a child thread), spawn order. With `recentOnly`,
@@ -640,7 +669,14 @@ type SubagentProjectionInput = {
  */
 export function listSubagents(
   projection: SubagentProjectionInput | undefined,
-  options: { readonly recentOnly?: boolean; readonly keep?: string } = {},
+  options: {
+    readonly recentOnly?: boolean;
+    readonly keep?: string;
+    /** Names models; without it rows carry no model. */
+    readonly config?: TuiServerConfig;
+    /** A child thread's current model (it may have switched since launch). */
+    readonly threadSelection?: (threadId: string) => SelectionInput | undefined;
+  } = {},
 ): SubagentInfo[] {
   if (!projection) return [];
   let latestRun: { id: string; ordinal: number } | undefined;
@@ -671,6 +707,7 @@ export function listSubagents(
       startedAt,
       completedAt: status === "running" ? undefined : millis(subagent.completedAt),
       canMessage: subagent.origin === "app_owned",
+      ...subagentModel(subagent, options),
       order: startedAt ?? DateTime.toEpochMillis(subagent.updatedAt),
     });
   }

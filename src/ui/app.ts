@@ -233,6 +233,8 @@ export class App {
   /** The thread's subagents to list below the status line (spawn order). */
   setSubagents(rows: readonly SubagentInfo[]): void {
     this.subagents.setRows(rows);
+    // The viewed subagent's model may have come in with these rows.
+    this.renderStatus();
     this.mountBottom();
   }
 
@@ -515,8 +517,16 @@ export class App {
   /** Live session rows for `/status`: model, effort, state, context. */
   statusRows(): [string, string][] {
     const rows: [string, string][] = [];
-    if (this.modelLabel) rows.push(["model", this.modelLabel]);
-    if (this.effort !== undefined) rows.push(["effort", this.effort ?? "n/a"]);
+    // Model, context and cache rows follow the shown thread, like the status line.
+    const viewing = this.subagents.getViewing();
+    if (viewing) {
+      rows.push(["subagent", viewing.title]);
+      rows.push(["model", viewing.model ?? "unknown"]);
+      if (viewing.effort) rows.push(["effort", viewing.effort]);
+    } else {
+      if (this.modelLabel) rows.push(["model", this.modelLabel]);
+      if (this.effort !== undefined) rows.push(["effort", this.effort ?? "n/a"]);
+    }
     const elapsed =
       this.state === "running" && this.runningSince !== undefined
         ? " " + dim(formatElapsed(Date.now() - this.runningSince))
@@ -614,8 +624,15 @@ export class App {
     const parts: string[] = [];
     if (this.branch) parts.push(colors.accent("⎇ ") + dim(this.branch));
     // "Provider / model: effort"; models without an effort setting show no suffix.
-    const effort = this.effort ? dim(": ") + colors.accent(this.effort) : "";
-    if (this.modelLabel) parts.push(dim(this.modelLabel) + effort);
+    // Viewing a subagent shows its model, never the main thread's, so the two aren't confused.
+    const viewing = this.subagents.getViewing();
+    if (viewing) {
+      const effort = viewing.effort ? dim(": ") + colors.accent(viewing.effort) : "";
+      parts.push(colors.accent("subagent ") + dim(viewing.model ?? "model unknown") + effort);
+    } else {
+      const effort = this.effort ? dim(": ") + colors.accent(this.effort) : "";
+      if (this.modelLabel) parts.push(dim(this.modelLabel) + effort);
+    }
     // While running, the spinner above the input carries the state.
     if (this.spinner) {
       const elapsed = this.runningSince !== undefined ? formatElapsed(Date.now() - this.runningSince) : undefined;
