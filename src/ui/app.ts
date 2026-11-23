@@ -25,6 +25,7 @@ import type {
   ThreadCandidate,
 } from "../net/types.js";
 import { PERMISSION_OPTIONS } from "./permission.js";
+import { applyTerminalCapabilities } from "./terminal-caps.js";
 import { ApprovalPrompt } from "./approval.js";
 import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
@@ -157,6 +158,7 @@ export class App {
 
   constructor(handlers: AppHandlers) {
     this.handlers = handlers;
+    applyTerminalCapabilities();
     this.tui = new TuiMainScreen(new ProcessTerminal());
     this.editor = new Editor(this.tui, editorTheme);
     this.editor.onSubmit = (text) => {
