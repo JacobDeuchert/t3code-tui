@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -71,6 +72,7 @@ import type {
   ModelChoice,
   NetEvents,
   PermissionMode,
+  PromptImage,
   Session,
 } from "./types.js";
 import { turnItemToWorkLogLine } from "./worklog.js";
@@ -255,6 +257,18 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let viewFiber: Fiber.Fiber<void, unknown> | undefined;
   let activeSubscribeView: ((id: ThreadId) => void) | undefined;
   const viewRenderedUsers = new Set<string>();
+  /** Side chat shown in the side window; `lastSideId` outlives closing it, so `/side` reopens it. */
+  let sideId: ThreadId | undefined;
+  let lastSideId: ThreadId | undefined;
+  let sideProjection: OrchestrationV2ThreadProjection | undefined;
+  let sideSequence: number | undefined;
+  let sideFiber: Fiber.Fiber<void, unknown> | undefined;
+  let activeSubscribeSide: ((id: ThreadId) => void) | undefined;
+  const sideRenderedUsers = new Set<string>();
+  /** Prompts the side window already shows; their echo is skipped. */
+  const sideOwnMessageIds = new Set<string>();
+  let lastSideRunKey: string | undefined;
+  let lastSideRequestKey = "";
   let lastSubagentsKey = "[]";
   const ownMessageIds = new Set<string>();
   const renderedUserMessages = new Set<string>();
@@ -428,9 +442,24 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     viewRenderedUsers.clear();
   };
 
+  /** Stop following the side chat; it keeps running server-side. */
+  const stopSide = () => {
+    sideFiber?.interruptUnsafe();
+    sideFiber = undefined;
+    sideId = undefined;
+    sideProjection = undefined;
+    sideSequence = undefined;
+    sideRenderedUsers.clear();
+    sideOwnMessageIds.clear();
+    lastSideRunKey = undefined;
+    lastSideRequestKey = "";
+  };
+
   /** Forget everything about the current thread (before switching or drafting). */
   const resetThreadState = () => {
     stopView();
+    stopSide();
+    lastSideId = undefined;
     activeThreadFiber?.interruptUnsafe();
     activeThreadFiber = undefined;
     projection = undefined;
@@ -670,6 +699,85 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     }
   };
 
+  /** One side chat row for the side window; like `renderTurnItem`, without grouping or usage. */
+  const renderSideItem = (item: OrchestrationV2TurnItem, live: boolean) => {
+    if (item.parentItemId !== null) return;
+    switch (item.type) {
+      case "user_message":
+        if (sideRenderedUsers.has(item.messageId)) return;
+        sideRenderedUsers.add(item.messageId);
+        if (!sideOwnMessageIds.delete(item.messageId)) {
+          events.onSideChat({ type: "user", messageId: item.messageId, text: item.text });
+        }
+        return;
+      case "assistant_message":
+        if (item.text.length > 0) {
+          events.onSideChat({ type: "assistant", messageId: item.messageId, text: item.text });
+        }
+        return;
+      case "reasoning":
+        if (live) events.onSideChat({ type: "reasoning", key: item.id, text: item.text });
+        return;
+      default: {
+        const row = turnItemToWorkLogLine(item);
+        if (row) {
+          events.onSideChat({
+            type: "activity",
+            key: row.key,
+            line: row.line,
+            tone: row.tone,
+            ...(row.body ? { body: row.body } : {}),
+          });
+        }
+      }
+    }
+  };
+
+  /** The side chat's running turn and pending request, reported on change. */
+  const emitSideState = () => {
+    if (!sideProjection) return;
+    const run = sideProjection.runs.findLast((candidate) => ACTIVE_RUN_STATUSES.has(candidate.status));
+    const since = run ? (run.workStartedAt ?? run.startedAt ?? run.requestedAt) : undefined;
+    const runningSince = run ? (since ? DateTime.formatIso(since) : "") : undefined;
+    if (runningSince !== lastSideRunKey) {
+      lastSideRunKey = runningSince;
+      events.onSideChat({ type: "state", runningSince });
+    }
+    const request = pendingRequest(sideProjection);
+    const key = request ? `${request.kind}:${request.requestId}` : "";
+    if (key !== lastSideRequestKey) {
+      lastSideRequestKey = key;
+      events.onSideChat({ type: "request", request });
+    }
+  };
+
+  const handleSideItem = (item: OrchestrationV2ThreadStreamItem) => {
+    if (item.kind === "synchronized") return;
+    if (item.kind === "unknown-event") {
+      sideSequence = Math.max(sideSequence ?? 0, item.sequence);
+      return;
+    }
+    if (item.kind === "snapshot") {
+      sideProjection = item.projection;
+      sideSequence = item.snapshotSequence;
+      const rows = [...sideProjection.visibleTurnItems].sort((a, b) => a.position - b.position);
+      for (const row of rows) renderSideItem(row.item, false);
+      emitSideState();
+      return;
+    }
+    if (sideSequence !== undefined && item.sequence <= sideSequence) return;
+    sideSequence = item.sequence;
+    const event = item.event;
+    const next = applyOrchestrationV2ProjectionEvent(sideProjection ?? null, event);
+    if (!next) return;
+    sideProjection = next;
+    if (event.type === "turn-item.updated") {
+      const visible = next.visibleTurnItems.some((row) => row.sourceItemId === event.payload.id);
+      if (visible) renderSideItem(event.payload, true);
+    }
+    emitSideState();
+  };
+
   async function ensureProject(commands: Commands): Promise<OrchestrationProjectShell> {
     const existing = shellSnapshot
       ? findProjectForWorkspace(shellSnapshot.projects, cwdCandidates)
@@ -764,6 +872,32 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         );
       };
 
+      activeSubscribeSide = (id) => {
+        sideFiber?.interruptUnsafe();
+        const input =
+          sideSequence === undefined ? { threadId: id } : { threadId: id, afterSequence: sideSequence };
+        sideFiber = Effect.runFork(
+          client["orchestration.subscribeThread"](input).pipe(
+            Stream.runForEach((item) =>
+              Effect.sync(() => {
+                if (sideId === id) handleSideItem(item);
+              }),
+            ),
+            // A dead socket also ends the thread's own stream, which reconnects both.
+            Effect.onError((cause) =>
+              Effect.sync(() => {
+                if (sideId === id && !Cause.hasInterruptsOnly(cause)) {
+                  events.onSideChat({
+                    type: "error",
+                    text: `side chat unavailable: ${errorMessage(Cause.squash(cause))}`,
+                  });
+                }
+              }),
+            ),
+          ),
+        );
+      };
+
       const shellInput = shellSequence === undefined ? {} : { afterSequence: shellSequence };
       const shellFiber = yield* client["orchestration.subscribeShell"](shellInput).pipe(
         Stream.runForEach((item) =>
@@ -832,6 +966,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
 
       if (threadId) activeSubscribeThread(threadId);
       if (viewId) activeSubscribeView(viewId);
+      if (sideId) activeSubscribeSide(sideId);
       everConnected = true;
       readyResolve();
       // Config may have changed across a reconnect (models, effort choices).
@@ -847,6 +982,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         activeCommands = undefined;
         activeSubscribeThread = undefined;
         activeSubscribeView = undefined;
+        activeSubscribeSide = undefined;
       }
     }
   };
@@ -897,6 +1033,49 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   const reportDispatchError = (error: unknown) => events.onError(errorMessage(error));
   const enqueue = (work: () => Promise<void>) => {
     commandTail = commandTail.then(work, work).catch(reportDispatchError);
+  };
+
+  /** Side chat failures belong in its window, not the main thread's state. */
+  const enqueueSide = (work: () => Promise<void>) => {
+    commandTail = commandTail
+      .then(work, work)
+      .catch((error: unknown) => events.onSideChat({ type: "error", text: errorMessage(error) }));
+  };
+
+  /** Send a prompt to side chat `target`; it starts right away, or queues behind a running turn. */
+  const dispatchSideMessage = async (
+    commands: Commands,
+    target: ThreadId,
+    messageId: MessageId,
+    text: string,
+    images: readonly PromptImage[],
+  ) => {
+    const attachments =
+      images.length === 0
+        ? []
+        : (
+            await commands.persistAttachments({
+              threadId: target,
+              messageId,
+              attachments: images.map((image) => ({ type: "image" as const, ...image })),
+            })
+          ).attachments;
+    const serverResolves = config?.environment?.capabilities?.serverResolvedCommandContext === true;
+    const active =
+      sideId === target && sideProjection?.runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status)) === true;
+    await commands.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(randomUUID()),
+      createdBy: "user",
+      creationSource: CREATION_SOURCE,
+      threadId: target,
+      messageId,
+      text,
+      attachments,
+      ...(serverResolves ? { deliveryIntent: "auto" as const } : {}),
+      dispatchMode:
+        serverResolves || !active ? { type: "start_immediately" } : { type: "queue_after_active" },
+    });
   };
 
   /** The run Esc should stop: the shell's active run, else the newest unfinished one. */
@@ -1129,8 +1308,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         });
       });
     },
-    respondToApproval: (requestId, decision) => {
-      const target = threadId;
+    respondToApproval: (requestId, decision, side = false) => {
+      const target = side ? sideId : threadId;
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot answer approvals");
         if (!target) return;
@@ -1168,8 +1347,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         throw new Error(secretFailureMessage(error));
       }
     },
-    answerQuestion: (requestId, answers) => {
-      const target = threadId;
+    answerQuestion: (requestId, answers, side = false) => {
+      const target = side ? sideId : threadId;
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot answer questions");
         if (!target) return;
@@ -1184,8 +1363,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         });
       });
     },
-    dismissQuestion: (requestId) => {
-      const target = threadId;
+    dismissQuestion: (requestId, side = false) => {
+      const target = side ? sideId : threadId;
       enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot dismiss questions");
         if (!target) return;
@@ -1265,6 +1444,102 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       emitSubagents();
     },
     allSubagents: () => listSubagents(projection),
+    sideChatUnavailable: () => {
+      if (opts.readOnly) return "read-only session";
+      if (threadId === undefined) return "side chats start after the first message";
+      if (config?.environment?.capabilities?.sideChats !== true) {
+        return "this server has no side chats — update t3code";
+      }
+      if (shellThread()?.lineage.sideChat === true) return "this thread is a side chat already";
+      return undefined;
+    },
+    startSideChat: (text, images = []) => {
+      const source = threadId;
+      const target = ThreadId.make(randomUUID());
+      const messageId = MessageId.make(randomUUID());
+      stopSide();
+      sideId = target;
+      lastSideId = target;
+      // The window shows the question right away; its echo is skipped.
+      sideOwnMessageIds.add(messageId);
+      enqueueSide(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot start side chats");
+        if (!source) throw new Error("side chats start after the first message");
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — the side chat was not started");
+        // The server hands the thread's context to the fork; no messages are copied.
+        await commands.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(randomUUID()),
+          createdBy: "user",
+          creationSource: CREATION_SOURCE,
+          sourceThreadId: source,
+          targetThreadId: target,
+          sourcePoint: { type: "latest_stable" },
+          title: "Side chat",
+          sideChat: true,
+        });
+        if (sideId === target) activeSubscribeSide?.(target);
+        try {
+          // Sent even if the window was closed meanwhile: the question was asked.
+          await dispatchSideMessage(commands, target, messageId, text, images);
+        } catch (error) {
+          sideOwnMessageIds.delete(messageId);
+          // Drop the empty side chat; one that got its message stays (upstream useSideChat).
+          void commands
+            .dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make(randomUUID()),
+              threadId: target,
+              onlyIfUnused: true,
+            })
+            .catch(() => undefined);
+          if (lastSideId === target) lastSideId = undefined;
+          throw error;
+        }
+      });
+    },
+    reopenSideChat: () => {
+      const target = lastSideId;
+      if (target === undefined) return false;
+      stopSide();
+      sideId = target;
+      activeSubscribeSide?.(target);
+      return true;
+    },
+    sendSidePrompt: (text, images = []) => {
+      const target = sideId;
+      const messageId = MessageId.make(randomUUID());
+      sideOwnMessageIds.add(messageId);
+      enqueueSide(async () => {
+        if (!target) throw new Error("no side chat open");
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — the prompt was not sent");
+        try {
+          await dispatchSideMessage(commands, target, messageId, text, images);
+        } catch (error) {
+          sideOwnMessageIds.delete(messageId);
+          throw error;
+        }
+      });
+    },
+    interruptSideChat: () => {
+      const target = sideId;
+      const runId = sideProjection?.runs.findLast((run) => ACTIVE_RUN_STATUSES.has(run.status))?.id;
+      enqueueSide(async () => {
+        if (!target || !runId) return;
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — interrupt was not sent");
+        await commands.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+          runId,
+          holdQueue: true,
+        });
+      });
+    },
+    closeSideChat: () => stopSide(),
     viewingChanged: () => trackVisit(),
     close: async () => {
       closed = true;
@@ -1274,6 +1549,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       activeSubscribeView = undefined;
       activeThreadFiber?.interruptUnsafe();
       viewFiber?.interruptUnsafe();
+      sideFiber?.interruptUnsafe();
+      activeSubscribeSide = undefined;
       currentAbort?.abort();
       await supervisor;
     },

@@ -20,6 +20,7 @@ const events: NetEvents = {
   onPendingRequest: (request) => console.log("request:", request ? `${request.kind} ${request.requestId}` : "none"),
   onNote: (note) => console.log("note:", note),
   onError: (error) => console.log("error:", error),
+  onSideChat: (event) => console.log("side:", event.type),
 };
 
 const token = (await readFile(path.join(homedir(), ".config/t3code-tui/token"), "utf8")).trim();

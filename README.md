@@ -40,6 +40,16 @@ status line. `↓` on an empty prompt selects one, `Enter` shows its transcript 
 of the thread's, and `Esc` returns to the main thread. The subagent view is read-only.
 `/agents` picks from all subagents of the thread, older turns included.
 
+## Side chats
+
+`/side <question>` (or `/btw <question>`) asks a side question without touching the thread: the
+server starts a hidden side chat that knows the thread's context, and its answer shows in a window
+floating over the bottom of the screen while the main thread keeps working above it. The window has
+its own prompt for follow-ups; `PgUp`/`PgDn` scroll it, `Esc` interrupts its turn (or closes the
+window when idle), `Ctrl+C` clears its prompt (or closes it). The side chat's approvals and
+questions are answered in the window. Closing leaves the side chat on the server; `/side` alone reopens the
+last one. Needs a server with side chat support and a thread with at least one message.
+
 ## Images
 
 Pasting the path of a PNG/JPEG/GIF/WebP file (≤10 MiB) attaches it as `[Image #n]`;

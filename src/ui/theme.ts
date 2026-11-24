@@ -19,6 +19,25 @@ export const colors = {
   diffDel: fg(203),
 };
 
+/** Diff-colored body line of an activity: leading +/- green/red, the rest dim. */
+export function colorDiffLine(line: string): string {
+  if (line.startsWith("+")) return colors.diffAdd(line);
+  if (line.startsWith("-")) return colors.diffDel(line);
+  return dim(line);
+}
+
+/** An activity line ("⏺ Bash · ls") with its indented body below, colored by tone. */
+export function formatActivity(
+  line: string,
+  tone: "tool" | "approval" | "error",
+  body?: readonly string[],
+): string {
+  const color = tone === "error" ? colors.error : tone === "approval" ? colors.warn : colors.activity;
+  let rendered = color(`⏺ ${line}`);
+  if (body && body.length > 0) rendered += "\n" + body.map((raw) => `  ${colorDiffLine(raw)}`).join("\n");
+  return rendered;
+}
+
 export const selectListTheme: SelectListTheme = {
   selectedPrefix: colors.accent,
   selectedText: bold,

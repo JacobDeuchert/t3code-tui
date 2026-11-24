@@ -156,7 +156,20 @@ export interface NetEvents {
   onNote: (text: string) => void;
   /** Fatal or user-actionable error. */
   onError: (text: string) => void;
+  /** Something happened in the open side chat (`Session.startSideChat`). */
+  onSideChat: (event: SideChatEvent) => void;
 }
+
+/** What the side chat window shows; the main thread's events never come through here. */
+export type SideChatEvent =
+  | { type: "user"; messageId: string; text: string }
+  | { type: "assistant"; messageId: string; text: string }
+  | { type: "reasoning"; key: string; text: string }
+  | { type: "activity"; key: string; line: string; tone: ActivityTone; body?: readonly string[] }
+  /** `runningSince` is set (ISO, or "" when not stamped yet) while a turn runs. */
+  | { type: "state"; runningSince: string | undefined }
+  | { type: "request"; request: PendingRequest | undefined }
+  | { type: "error"; text: string };
 
 export type SubagentStatus = "running" | "done" | "failed" | "stopped";
 
@@ -309,17 +322,17 @@ export interface Session {
   permissionMode: () => PermissionMode | undefined;
   /** Change the permission mode: on the thread right away, or for the draft's launch. */
   setPermissionMode: (mode: PermissionMode) => void;
-  /** Answer a pending approval request. */
-  respondToApproval: (requestId: string, decision: ApprovalDecision) => void;
+  /** Answer a pending approval request; `side` = the side chat's, not the thread's. */
+  respondToApproval: (requestId: string, decision: ApprovalDecision, side?: boolean) => void;
   /**
    * Answer a secret request. Rejects with a message that never contains the
    * value, so the caller can show it and ask again.
    */
   answerSecret: (requestId: string, answer: SecretAnswer) => Promise<void>;
-  /** Answer a pending question request. */
-  answerQuestion: (requestId: string, answers: QuestionAnswers) => void;
-  /** Dismiss a question request the provider takes no structured reply for. */
-  dismissQuestion: (requestId: string) => void;
+  /** Answer a pending question request; `side` = the side chat's. */
+  answerQuestion: (requestId: string, answers: QuestionAnswers, side?: boolean) => void;
+  /** Dismiss a question request the provider takes no structured reply for; `side` = the side chat's. */
+  dismissQuestion: (requestId: string, side?: boolean) => void;
   /** Settle the attached thread (mark it done). */
   settle: () => void;
   /** Snooze the attached thread until `until`. */
@@ -335,6 +348,21 @@ export interface Session {
   allSubagents: () => SubagentInfo[];
   /** Interrupt the running turn. */
   interrupt: () => void;
+  /** Why a side chat can't start from the attached thread right now; undefined = it can. */
+  sideChatUnavailable: () => string | undefined;
+  /**
+   * Start a side chat: a hidden fork of the attached thread that knows its
+   * context, asked `text`. Its events arrive via `onSideChat`.
+   */
+  startSideChat: (text: string, images?: readonly PromptImage[]) => void;
+  /** Subscribe to the last side chat of this thread again; false when there is none. */
+  reopenSideChat: () => boolean;
+  /** Send a follow-up to the open side chat. */
+  sendSidePrompt: (text: string, images?: readonly PromptImage[]) => void;
+  /** Interrupt the side chat's running turn. */
+  interruptSideChat: () => void;
+  /** Stop following the side chat (it keeps running server-side; `reopenSideChat` shows it again). */
+  closeSideChat: () => void;
   /** `viewing` changed: record a visit now if the user came back. */
   viewingChanged: () => void;
   /** Detach: close the socket, leave the agent running. */

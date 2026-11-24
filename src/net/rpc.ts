@@ -77,6 +77,8 @@ export const TuiServerConfig = Schema.Struct({
         Schema.Struct({
           /** Server picks steer/queue/restart for message.dispatch (deliveryIntent). */
           serverResolvedCommandContext: Schema.optionalKey(Schema.Boolean),
+          /** Accepts `thread.fork` with `sideChat: true` (hidden side chats). */
+          sideChats: Schema.optionalKey(Schema.Boolean),
         }),
       ),
     }),

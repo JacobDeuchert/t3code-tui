@@ -43,6 +43,7 @@ commands: /resume switch to another thread in this folder · /new start a new th
           /settle-new settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
           /permission [ask|edits|auto|full] set the permission mode
+          /side <question> (or /btw) ask in a side chat window · /side reopens it
 
 keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
       Ctrl+S stash the prompt (it returns after the next prompt or command)
@@ -223,6 +224,14 @@ export async function main(): Promise<void> {
   };
 
   const app = new App({
+    sideChat: {
+      onSubmit: (text) => session?.sendSidePrompt(text),
+      onInterrupt: () => session?.interruptSideChat(),
+      onClose: () => session?.closeSideChat(),
+      onApprovalDecision: (requestId, decision) => session?.respondToApproval(requestId, decision, true),
+      onQuestionAnswer: (requestId, answers) => session?.answerQuestion(requestId, answers, true),
+      onQuestionDismiss: (requestId) => session?.dismissQuestion(requestId, true),
+    },
     onSubmit: (text, images) => {
       app.addUserMessage(text);
       session?.sendPrompt(text, images);
@@ -260,6 +269,22 @@ export async function main(): Promise<void> {
             return;
           }
           void app.pickSubagent(rows).then((row) => row && viewThread(row));
+          return;
+        }
+        case "side":
+        case "btw": {
+          const unavailable = current.sideChatUnavailable();
+          if (unavailable) {
+            app.addNote(`no side chat: ${unavailable}`);
+            return;
+          }
+          if (arg === undefined) {
+            if (current.reopenSideChat()) app.openSideChat();
+            else app.addNote(`no side chat yet — ask one with /${name} <question>`);
+            return;
+          }
+          app.openSideChat(arg);
+          current.startSideChat(arg);
           return;
         }
         case "copy-id": {
@@ -424,6 +449,7 @@ export async function main(): Promise<void> {
     "Ctrl+S stash prompt · Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
     "/resume switch thread · /new new thread · /model switch model · /permission mode · /status this info",
     "↓ on an empty prompt: subagents (Enter view, Esc back) · /agents all subagents",
+    "/side <question> side chat window (Esc closes, /side reopens)",
   ];
   function showBanner(thread: string): void {
     app.showWelcome({
@@ -514,6 +540,7 @@ export async function main(): Promise<void> {
         },
         onPendingRequest: (request) => app.setPendingRequest(request),
         onNote: (text) => app.addNote(text),
+        onSideChat: (event) => app.sideChatEvent(event),
         onError: (text) => {
           app.setState("error");
           reportToHerdr("idle");

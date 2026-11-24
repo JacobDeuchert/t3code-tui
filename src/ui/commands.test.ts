@@ -17,4 +17,7 @@ test("parseSlashCommand only matches a lone known command", () => {
   assert.deepEqual(parseSlashCommand("/settle-new"), { name: "settle-new" });
   assert.deepEqual(parseSlashCommand("/settle-new topic"), undefined);
   assert.deepEqual(parseSlashCommand("/home/dev/file.ts is broken"), undefined);
+  assert.deepEqual(parseSlashCommand("/side why is CI red?"), { name: "side", arg: "why is CI red?" });
+  assert.deepEqual(parseSlashCommand("/btw what does foo do"), { name: "btw", arg: "what does foo do" });
+  assert.deepEqual(parseSlashCommand("/side"), { name: "side" });
 });

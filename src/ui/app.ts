@@ -6,12 +6,13 @@ import {
   Loader,
   Markdown,
   matchesKey,
+  type OverlayHandle,
   ProcessTerminal,
   type SelectItem,
   Text,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
-import { bold, colors, dim, editorTheme, markdownTheme } from "./theme.js";
+import { bold, colors, dim, editorTheme, formatActivity, markdownTheme } from "./theme.js";
 import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
 import { ThinkingLine } from "./thinking.js";
@@ -24,6 +25,7 @@ import type {
   PromptImage,
   QuestionAnswers,
   SecretAnswer,
+  SideChatEvent,
   SubagentInfo,
   ThreadCandidate,
 } from "../net/types.js";
@@ -38,6 +40,7 @@ import { parseSlashCommand, SlashCommandProvider, type SlashCommandInvocation } 
 import { copyWithClipboardTool, osc52 } from "./clipboard.js";
 import { formatWake, type SnoozeOption, snoozePresets } from "./snooze.js";
 import { formatDuration as formatElapsed, SubagentPanel } from "./subagents.js";
+import { type SideChatHandlers, SideChatPanel } from "./sidechat.js";
 
 export type SessionState =
   | "connecting"
@@ -69,6 +72,12 @@ export interface AppHandlers {
   onFocus?: (focused: boolean) => void;
   /** Show a subagent's transcript, or (undefined) the main thread again. */
   onViewThread: (subagent: SubagentInfo | undefined) => void;
+  /** The side chat window: its prompt, answers, and Esc. */
+  sideChat: SideChatHandlers & {
+    onInterrupt: () => void;
+    /** The window was closed; stop following the side chat. */
+    onClose: () => void;
+  };
 }
 
 const STATE_LABEL: Record<SessionState, string> = {
@@ -104,12 +113,6 @@ function formatCountdown(ms: number): string {
   const m = Math.floor((total % 3600) / 60);
   const s = String(total % 60).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-}
-
-function colorDiffLine(line: string): string {
-  if (line.startsWith("+")) return colors.diffAdd(line);
-  if (line.startsWith("-")) return colors.diffDel(line);
-  return dim(line);
 }
 
 /**
@@ -165,6 +168,8 @@ export class App {
   private secretError: { requestId: string; message: string } | undefined;
   /** Subagents below the status line; also knows which one is being viewed. */
   private subagents = new SubagentPanel();
+  /** The side chat window floating over the bottom of the screen, while open. */
+  private side: { panel: SideChatPanel; overlay: OverlayHandle } | undefined;
 
   constructor(handlers: AppHandlers) {
     this.handlers = handlers;
@@ -271,6 +276,52 @@ export class App {
     return rows.find((row) => row.threadId === id);
   }
 
+  /**
+   * Open the side chat window (or keep the open one), with `question` as its
+   * first prompt when starting a new side chat. Keys go to the window until
+   * it closes.
+   */
+  openSideChat(question?: string): void {
+    if (question !== undefined) this.dismissSideChat();
+    if (!this.side) {
+      const panel = new SideChatPanel(this.tui, this.handlers.sideChat);
+      const overlay = this.tui.showOverlay(panel, { anchor: "bottom-center", width: "100%" });
+      this.side = { panel, overlay };
+      this.updateMainNotice();
+    }
+    if (question !== undefined) this.side.panel.addUserMessage(question);
+  }
+
+  sideChatEvent(event: SideChatEvent): void {
+    this.side?.panel.apply(event);
+  }
+
+  /** Close the window and tell the session to stop following the side chat. */
+  closeSideChat(): void {
+    if (!this.side) return;
+    this.dismissSideChat();
+    this.handlers.sideChat.onClose();
+  }
+
+  /** Take the window down; the main prompt (or request) gets the keys back. */
+  private dismissSideChat(): void {
+    const side = this.side;
+    if (!side) return;
+    this.side = undefined;
+    side.panel.dispose();
+    side.overlay.hide();
+    this.tui.setFocus(this.input);
+    this.tui.requestRender();
+  }
+
+  /** Tell the side chat window when the main thread waits on the user. */
+  private updateMainNotice(): void {
+    const waiting = this.request !== undefined && this.request.kind !== "unsupported";
+    this.side?.panel.setMainNotice(
+      waiting ? "⏺ the main thread is waiting for you — close the side chat to answer" : undefined,
+    );
+  }
+
   /** Work the thread left running ("1 subagent, 2 shells"); undefined hides it. */
   setBackgroundWork(summary: string | undefined): void {
     this.backgroundWork = summary;
@@ -368,12 +419,7 @@ export class App {
       this.upsertGroupedActivity(key, group);
       return;
     }
-    const color =
-      tone === "error" ? colors.error : tone === "approval" ? colors.warn : colors.activity;
-    let rendered = color(`⏺ ${line}`);
-    if (body && body.length > 0) {
-      rendered += "\n" + body.map((raw) => `  ${colorDiffLine(raw)}`).join("\n");
-    }
+    const rendered = formatActivity(line, tone, body);
     const existing = this.activities.get(key);
     if (existing) {
       existing.setText(rendered);
@@ -432,6 +478,7 @@ export class App {
       this.addBlock(new Text(`${colors.warn(`⏺ ${request.title}`)} — answer it in the T3 Code app${detail}`, 0, 0));
     }
     this.showRequest();
+    this.updateMainNotice();
   }
 
   /** A secret answer did not go through: say why and show the card again. */
@@ -566,6 +613,8 @@ export class App {
    * `viewing` is the subagent shown next; undefined = a main thread.
    */
   resetTranscript(viewing?: SubagentInfo): void {
+    // Another thread: its side chat is not this one's.
+    this.dismissSideChat();
     this.subagents.blur();
     this.subagents.setViewing(viewing);
     this.tui.clear();
@@ -578,7 +627,7 @@ export class App {
     this.contextWindow = undefined;
     this.promptCache = undefined;
     this.mountBottom();
-    this.tui.setFocus(this.input);
+    this.focusInput();
     this.renderStatus();
     if (viewing) {
       this.addNote(
@@ -674,7 +723,12 @@ export class App {
     this.unmountBottom();
     this.input = next;
     this.mountBottom();
-    this.tui.setFocus(next);
+    this.focusInput();
+  }
+
+  /** Give the keys to the input, unless the side chat window holds them. */
+  private focusInput(): void {
+    if (!this.side) this.tui.setFocus(this.input);
   }
 
   private unmountBottom(): void {
@@ -865,6 +919,35 @@ export class App {
     return undefined;
   }
 
+  /**
+   * Keys while the side chat window is open: Esc interrupts its turn, else
+   * closes it; Ctrl+C clears its prompt, else closes it. The rest is the window's.
+   */
+  private sideChatInput(panel: SideChatPanel, data: string): { consume: true } | undefined {
+    if (matchesKey(data, "escape")) {
+      if (panel.showsRequest()) return undefined;
+      if (panel.isRunning()) this.handlers.sideChat.onInterrupt();
+      else this.closeSideChat();
+      return { consume: true };
+    }
+    if (matchesKey(data, "ctrl+c")) {
+      if (panel.editor.getText().length > 0) {
+        panel.editor.setText("");
+        this.tui.requestRender();
+      } else {
+        this.closeSideChat();
+      }
+      return { consume: true };
+    }
+    for (const [key, actionId] of this.keyActions) {
+      if (matchesKey(data, key)) {
+        this.handlers.onKeyAction?.(actionId);
+        return { consume: true };
+      }
+    }
+    return undefined;
+  }
+
   private onGlobalInput(data: string): { consume?: boolean } | undefined {
     if (data === FOCUS_IN || data === FOCUS_OUT) {
       this.handlers.onFocus?.(data === FOCUS_IN);
@@ -872,6 +955,7 @@ export class App {
     }
     // Kitty protocol delivers release/repeat events too; only act on presses.
     if (isKeyRelease(data)) return undefined;
+    if (this.side) return this.sideChatInput(this.side.panel, data);
     // Pasted image paths (herdr --remote's clipboard bridge, file drops) become attachments.
     if (this.input === this.editor && data.startsWith(PASTE_START) && data.endsWith(PASTE_END)) {
       const text = data.slice(PASTE_START.length, -PASTE_END.length);

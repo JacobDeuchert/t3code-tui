@@ -29,6 +29,7 @@ const DEMO_HINTS = [
   "/status this info · a prompt with \"approve\" asks for an approval,",
   "\"secret\" (or \"secret login\") for a secret card, \"question\" for questions",
   "a prompt with \"agent\" spawns subagents: ↓ on an empty prompt selects one, Esc returns",
+  "/side <question> opens a side chat window (Esc closes, /side reopens)",
 ];
 
 export function runDemo(): void {
@@ -65,7 +66,39 @@ export function runDemo(): void {
       app.setSubagents(subagents);
     }, 9000);
   };
+  let sideTimer: NodeJS.Timeout | undefined;
+  const stopSide = (): void => {
+    if (sideTimer) clearInterval(sideTimer);
+    sideTimer = undefined;
+    app.sideChatEvent({ type: "state", runningSince: undefined });
+  };
+  /** Fake side chat turn: one lookup, then a streamed answer long enough to scroll. */
+  const sideReply = (question: string): void => {
+    if (sideTimer) stopSide();
+    const messageId = `side-${nextMessageId++}`;
+    app.sideChatEvent({ type: "state", runningSince: new Date().toISOString() });
+    app.sideChatEvent({ type: "activity", key: `${messageId}-grep`, line: "Grep · exportDialog", tone: "tool" });
+    const answer = [
+      `(demo side chat) About “${question}”: the main thread keeps working underneath while this answers.`,
+      "",
+      ...Array.from({ length: 12 }, (_, i) => `${i + 1}. A line of the side answer, so PgUp/PgDn have something to scroll.`),
+    ].join("\n");
+    let offset = 0;
+    sideTimer = setInterval(() => {
+      offset = Math.min(answer.length, offset + 24);
+      app.sideChatEvent({ type: "assistant", messageId, text: answer.slice(0, offset) });
+      if (offset >= answer.length) stopSide();
+    }, 40);
+  };
   const app = new App({
+    sideChat: {
+      onSubmit: (text) => sideReply(text),
+      onInterrupt: () => stopSide(),
+      onClose: () => stopSide(),
+      onApprovalDecision: () => undefined,
+      onQuestionAnswer: () => undefined,
+      onQuestionDismiss: () => undefined,
+    },
     onViewThread: (row) => {
       viewing = row;
       app.resetTranscript(row);
@@ -255,7 +288,12 @@ export function runDemo(): void {
       app.setState("ready");
       app.addNote("turn interrupted");
     },
-    onCommand: ({ name }) => {
+    onCommand: ({ name, arg }) => {
+      if (name === "side" || name === "btw") {
+        app.openSideChat(arg);
+        if (arg !== undefined) sideReply(arg);
+        return;
+      }
       if (name === "status") {
         app.showWelcome({
           title: "status",
