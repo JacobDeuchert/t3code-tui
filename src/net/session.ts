@@ -18,6 +18,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RuntimeRequestId,
+  TurnItemId,
   ThreadId,
   isProviderNativeSubagentThread,
   type OrchestrationProjectShell,
@@ -48,7 +49,7 @@ import {
   modelLabel,
   nextEffort,
   normalizeWorkspacePath,
-  pendingApproval,
+  pendingRequest,
   promptCacheExpiry,
   resolveEffort,
   resolveModel,
@@ -84,6 +85,7 @@ interface Commands {
   launchThread: (input: LaunchThreadInput) => Promise<unknown>;
   createProject: (input: CreateProjectInput) => Promise<unknown>;
   persistAttachments: (input: PersistAttachmentsInput) => Promise<PersistAttachmentsResult>;
+  answerSecret: (input: SecretRequestAnswerInput) => Promise<void>;
 }
 
 type LaunchThreadInput = Parameters<
@@ -94,6 +96,9 @@ type PersistAttachmentsInput = Parameters<
   RpcClient.FromGroup<typeof TuiRpcGroup>["assets.persistChatAttachments"]
 >[0];
 type PersistAttachmentsResult = typeof PersistChatAttachmentsResult.Type;
+type SecretRequestAnswerInput = Parameters<
+  RpcClient.FromGroup<typeof TuiRpcGroup>["secrets.answerRequest"]
+>[0];
 
 /** The protocol has no CLI source; "web" is the generic user-facing client. */
 const CREATION_SOURCE = "web" as const;
@@ -125,6 +130,26 @@ function isUnreachable(error: unknown): boolean {
     text.includes("websocket") ||
     text.includes("socketerror")
   );
+}
+
+/**
+ * Only known server errors pass their message through (upstream
+ * secretRequestFailureMessage): a transport or encoding failure could
+ * otherwise echo the typed value.
+ */
+function secretFailureMessage(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    (error._tag === "SecretRequestError" || error._tag === "EnvironmentAuthorizationError") &&
+    "message" in error &&
+    typeof error.message === "string" &&
+    error.message.trim().length > 0
+  ) {
+    return error.message;
+  }
+  return "Could not answer the secret request. Try again.";
 }
 
 async function socketUrl(serverUrl: string, token: string, signal?: AbortSignal): Promise<string> {
@@ -208,8 +233,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let lastBackgroundWork: string | undefined;
   let lastTitle: string | undefined;
   let lastModelKey: string | undefined;
-  /** Request id of the approval last shown; "" when none. */
-  let lastApprovalId = "";
+  /** Kind and id of the pending request last shown; "" when none. */
+  let lastRequestKey = "";
   /** User-chosen effort not yet stored on the thread; cleared once the server echoes it. */
   let effortOverride = opts.effort;
   /** Model a draft launches with: the configured one, or a `/model` pick. */
@@ -372,12 +397,12 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onBackgroundWork(summary);
   };
 
-  const emitApproval = () => {
-    const request = pendingApproval(projection);
-    const id = request?.requestId ?? "";
-    if (id === lastApprovalId) return;
-    lastApprovalId = id;
-    events.onApproval(request);
+  const emitPendingRequest = () => {
+    const request = pendingRequest(projection);
+    const key = request ? `${request.kind}:${request.requestId}` : "";
+    if (key === lastRequestKey) return;
+    lastRequestKey = key;
+    events.onPendingRequest(request);
   };
 
   const emitSubagents = () => {
@@ -418,7 +443,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     lastModelKey = undefined;
     effortOverride = undefined;
     modelOverride = undefined;
-    emitApproval();
+    emitPendingRequest();
     emitSubagents();
   };
 
@@ -587,7 +612,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         replayThread();
         emitContextWindow(latestUsageTurn(projection));
       }
-      emitApproval();
+      emitPendingRequest();
       emitSubagents();
       return;
     }
@@ -604,7 +629,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       emitContextWindow(next.providerTurns.find((turn) => turn.id === event.payload.id));
     }
     emitTitle(next.thread.title);
-    if (event.type === "runtime-request.updated" || event.type === "turn-item.updated") emitApproval();
+    if (event.type === "runtime-request.updated" || event.type === "turn-item.updated") emitPendingRequest();
     if (event.type === "subagent.updated" || event.type.startsWith("run.")) emitSubagents();
   };
 
@@ -689,6 +714,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         createProject: (input) => Effect.runPromise(client["projects.mutate"](input)),
         persistAttachments: (input) =>
           Effect.runPromise(client["assets.persistChatAttachments"](input)),
+        answerSecret: (input) => Effect.runPromise(client["secrets.answerRequest"](input)),
       };
       activeCommands = commands;
       activeSubscribeThread = (id) => {
@@ -1116,6 +1142,60 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           threadId: target,
           requestId: RuntimeRequestId.make(requestId),
           decision,
+        });
+      });
+    },
+    answerSecret: async (requestId, answer) => {
+      if (opts.readOnly) throw new Error("read-only session cannot answer secret requests");
+      const target = threadId;
+      const commands = activeCommands;
+      if (!target) return;
+      if (!commands) throw new Error("not connected — the secret was not sent");
+      const values = answer.type === "save" ? Object.entries(answer.values) : [];
+      const single = values.length === 1 && values[0]![0] === "" ? values[0]![1] : undefined;
+      try {
+        await commands.answerSecret({
+          threadId: target,
+          turnItemId: TurnItemId.make(requestId),
+          answer:
+            answer.type === "decline"
+              ? { type: "decline" }
+              : single !== undefined
+                ? { type: "save", secret: single }
+                : { type: "save", values: Object.fromEntries(values) },
+        });
+      } catch (error) {
+        throw new Error(secretFailureMessage(error));
+      }
+    },
+    answerQuestion: (requestId, answers) => {
+      const target = threadId;
+      enqueue(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot answer questions");
+        if (!target) return;
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — the answer was not sent");
+        await commands.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+          requestId: RuntimeRequestId.make(requestId),
+          answers,
+        });
+      });
+    },
+    dismissQuestion: (requestId) => {
+      const target = threadId;
+      enqueue(async () => {
+        if (opts.readOnly) throw new Error("read-only session cannot dismiss questions");
+        if (!target) return;
+        const commands = activeCommands;
+        if (!commands) throw new Error("not connected — the question was not dismissed");
+        await commands.dispatch({
+          type: "thread.user-input.dismiss",
+          commandId: CommandId.make(randomUUID()),
+          threadId: target,
+          requestId: RuntimeRequestId.make(requestId),
         });
       });
     },

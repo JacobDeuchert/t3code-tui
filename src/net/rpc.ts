@@ -17,6 +17,10 @@ import {
   OrchestrationV2ThreadLaunchError,
 } from "../../vendor/t3code/contracts/orchestrationV2.js";
 import {
+  SecretRequestAnswerInput,
+  SecretRequestError,
+} from "../../vendor/t3code/contracts/secretRequest.js";
+import {
   Project,
   ProjectMutation,
   ProjectMutationError,
@@ -118,6 +122,10 @@ export const TuiRpcGroup = RpcGroup.make(
     payload: PersistChatAttachmentsInput,
     success: PersistChatAttachmentsResult,
     error: Schema.Union([PersistChatAttachmentsError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make("secrets.answerRequest", {
+    payload: SecretRequestAnswerInput,
+    error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
   }),
   Rpc.make("server.getConfig", {
     payload: Schema.Struct({}),

@@ -26,7 +26,8 @@ const DEMO_ROWS: [string, string][] = [["server", "none — replies are canned"]
 const DEMO_HINTS = [
   "Enter send · Esc interrupt · Ctrl+X cycle effort · Ctrl+S stash prompt",
   "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit",
-  "/status this info · a prompt with \"approve\" asks for an approval",
+  "/status this info · a prompt with \"approve\" asks for an approval,",
+  "\"secret\" (or \"secret login\") for a secret card, \"question\" for questions",
   "a prompt with \"agent\" spawns subagents: ↓ on an empty prompt selects one, Esc returns",
 ];
 
@@ -78,8 +79,22 @@ export function runDemo(): void {
       app.upsertActivity(`${threadId}-grep`, "Grep · exportDialog");
       app.assistantMessage(`${threadId}-reply`, "The export dialog lives in `src/export.ts`; nothing else imports it.", false);
     },
+    onSecretAnswer: (_requestId, answer) => {
+      app.setPendingRequest(undefined);
+      app.setState("ready");
+      app.addNote(answer.type === "save" ? `demo: got ${Object.keys(answer.values).length} value(s), not shown` : "demo: secret declined");
+    },
+    onQuestionAnswer: (_requestId, answers) => {
+      app.setPendingRequest(undefined);
+      app.setState("ready");
+      app.addNote(`demo: answers ${JSON.stringify(answers)}`);
+    },
+    onQuestionDismiss: () => {
+      app.setPendingRequest(undefined);
+      app.setState("ready");
+    },
     onApprovalDecision: (_requestId, decision) => {
-      app.setApproval(undefined);
+      app.setPendingRequest(undefined);
       const resume = resumeAfterApproval;
       resumeAfterApproval = undefined;
       if (decision === "decline" || decision === "cancel") {
@@ -162,12 +177,65 @@ export function runDemo(): void {
         });
         timer = setTimeout(bashNext, 250);
       };
+      // "secret" in the prompt: a request_secret card, mid-run like a real agent's.
+      if (/secret/i.test(text)) {
+        app.setPendingRequest({
+          kind: "secret",
+          requestId: `${turn}-secret`,
+          title: "npm access token",
+          reason: "npm is not logged in on this machine; needed to publish 3.2.0.",
+          url: "https://www.npmjs.com/settings/~/tokens",
+          privacy: "Kept out of chat, in a private file this agent's commands can read for 24 hours",
+          inputs: /login/i.test(text)
+            ? [
+                { key: "user", label: "Email", placeholder: "you@example.com", secret: false },
+                { key: "pass", label: "Password", placeholder: "", secret: true },
+              ]
+            : [{ key: "", label: "npm access token", placeholder: "npm_...", secret: true }],
+        });
+        return;
+      }
+      // "question" in the prompt: AskUserQuestion-style questions.
+      if (/question/i.test(text)) {
+        app.setState("blocked");
+        app.setPendingRequest({
+          kind: "question",
+          requestId: `${turn}-question`,
+          dismissible: false,
+          questions: [
+            {
+              id: "registry",
+              header: "Registry",
+              question: "Where should the package be published?",
+              options: [
+                { label: "Gitea", description: "the private registry" },
+                { label: "npm", description: "public npmjs.org" },
+              ],
+              multiSelect: false,
+              allowCustomAnswer: true,
+            },
+            {
+              id: "steps",
+              header: "Steps",
+              question: "What else should happen?",
+              options: [
+                { label: "Push tag", description: "git push --tags" },
+                { label: "Changelog", description: "update CHANGELOG.md" },
+              ],
+              multiSelect: true,
+              allowCustomAnswer: false,
+            },
+          ],
+        });
+        return;
+      }
       // "approve" in the prompt: ask for a risky command first, like an agent in Ask mode.
       if (/approv/i.test(text)) {
         resumeAfterApproval = bashNext;
         app.upsertActivity(`${turn}-approval`, "Approval needed (command) · rm -rf dist", "approval");
         app.setState("blocked");
-        app.setApproval({
+        app.setPendingRequest({
+          kind: "approval",
           requestId: `${turn}-approval`,
           title: "Run command",
           detail: "rm -rf dist && pnpm build",

@@ -18,16 +18,20 @@ import { ThinkingLine } from "./thinking.js";
 import type {
   ActivityGroup,
   ApprovalDecision,
-  ApprovalRequest,
   ModelCandidate,
+  PendingRequest,
   PermissionMode,
   PromptImage,
+  QuestionAnswers,
+  SecretAnswer,
   SubagentInfo,
   ThreadCandidate,
 } from "../net/types.js";
 import { PERMISSION_OPTIONS } from "./permission.js";
 import { applyTerminalCapabilities } from "./terminal-caps.js";
 import { ApprovalPrompt } from "./approval.js";
+import { QuestionPrompt } from "./question.js";
+import { SecretPrompt } from "./secret.js";
 import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
 import { parseSlashCommand, SlashCommandProvider, type SlashCommandInvocation } from "./commands.js";
@@ -53,6 +57,12 @@ export interface AppHandlers {
   onQuit: () => void;
   /** The user answered the approval prompt. */
   onApprovalDecision: (requestId: string, decision: ApprovalDecision) => void;
+  /** The user saved or declined a secret card; call `secretFailed` if it did not go through. */
+  onSecretAnswer: (requestId: string, answer: SecretAnswer) => void;
+  /** The user answered every question of a question request. */
+  onQuestionAnswer: (requestId: string, answers: QuestionAnswers) => void;
+  /** The user dismissed a question request that allows it. */
+  onQuestionDismiss: (requestId: string) => void;
   /** Fired for a key registered via `bindKey`; the id is caller-defined. */
   onKeyAction?: (id: string) => void;
   /** The terminal (herdr pane) gained or lost focus. */
@@ -145,10 +155,14 @@ export class App {
   private images = new Map<number, PromptImage>();
   /** Ctrl+S: a prompt set aside; it comes back after the next submitted prompt or command. */
   private stash: { text: string; images: Map<number, PromptImage> } | undefined;
-  /** Approval waiting on the user; shown in place of the editor once no picker is open. */
-  private approval: ApprovalRequest | undefined;
+  /** Request waiting on the user; shown in place of the editor once no picker is open. */
+  private request: PendingRequest | undefined;
   /** Answered request ids, so the prompt doesn't come back before the server catches up. */
-  private answeredApprovals = new Set<string>();
+  private answeredRequests = new Set<string>();
+  /** Unsupported requests already pointed at in the transcript. */
+  private notedRequests = new Set<string>();
+  /** Why the last save of a secret card failed, shown when the card comes back. */
+  private secretError: { requestId: string; message: string } | undefined;
   /** Subagents below the status line; also knows which one is being viewed. */
   private subagents = new SubagentPanel();
 
@@ -408,34 +422,96 @@ export class App {
     return index === undefined ? undefined : candidates[Number(index)];
   }
 
-  /** The pending approval (or none); takes over the input until answered. */
-  setApproval(request: ApprovalRequest | undefined): void {
-    this.approval = request && !this.answeredApprovals.has(request.requestId) ? request : undefined;
-    if (!request) this.answeredApprovals.clear();
-    this.showApproval();
+  /** The pending request (or none); takes over the input until answered. */
+  setPendingRequest(request: PendingRequest | undefined): void {
+    this.request = request && !this.answeredRequests.has(request.requestId) ? request : undefined;
+    if (!request) this.answeredRequests.clear();
+    if (request?.kind === "unsupported" && !this.notedRequests.has(request.requestId)) {
+      this.notedRequests.add(request.requestId);
+      const detail = request.detail ? dim(` · ${request.detail}`) : "";
+      this.addBlock(new Text(`${colors.warn(`⏺ ${request.title}`)} — answer it in the T3 Code app${detail}`, 0, 0));
+    }
+    this.showRequest();
   }
 
-  /** Show the pending approval, or drop a stale one; never over an open picker. */
-  private showApproval(): void {
-    const shown = this.input instanceof ApprovalPrompt ? this.input : undefined;
-    const request = this.approval;
-    if (shown && shown.request.requestId === request?.requestId) return;
+  /** A secret answer did not go through: say why and show the card again. */
+  secretFailed(requestId: string, message: string): void {
+    this.answeredRequests.delete(requestId);
+    this.secretError = { requestId, message };
+    this.showRequest();
+  }
+
+  private requestPromptShown(): ApprovalPrompt | SecretPrompt | QuestionPrompt | undefined {
+    const input = this.input;
+    return input instanceof ApprovalPrompt || input instanceof SecretPrompt || input instanceof QuestionPrompt
+      ? input
+      : undefined;
+  }
+
+  /** Show the pending request, or drop a stale one; never over an open picker. */
+  private showRequest(): void {
+    const shown = this.requestPromptShown();
+    const request = this.request?.kind === "unsupported" ? undefined : this.request;
+    if (shown && request && shown.request.requestId === request.requestId && shown.request.kind === request.kind) return;
     if (!request) {
       if (shown) this.swapInput(this.editor);
       return;
     }
     if (!shown && this.input !== this.editor) return;
-    this.swapInput(
-      new ApprovalPrompt(request, (decision) => {
-        this.answeredApprovals.add(request.requestId);
-        this.approval = undefined;
-        const label = request.options.find((option) => option.decision === decision)?.label ?? decision;
-        const tone = decision === "decline" || decision === "cancel" ? colors.error : colors.user;
-        this.addBlock(new Text(tone(`  ⎿ ${label}`), 0, 0));
-        this.swapInput(this.editor);
-        this.handlers.onApprovalDecision(request.requestId, decision);
-      }),
-    );
+    /** Take the prompt down and echo the answer; secret values never get here. */
+    const answered = (echo: string, declined: boolean) => {
+      this.answeredRequests.add(request.requestId);
+      this.request = undefined;
+      this.addBlock(new Text((declined ? colors.error : colors.user)(`  ⎿ ${echo}`), 0, 0));
+      this.swapInput(this.editor);
+    };
+    switch (request.kind) {
+      case "approval":
+        this.swapInput(
+          new ApprovalPrompt(request, (decision) => {
+            const label = request.options.find((option) => option.decision === decision)?.label ?? decision;
+            answered(label, decision === "decline" || decision === "cancel");
+            this.handlers.onApprovalDecision(request.requestId, decision);
+          }),
+        );
+        return;
+      case "secret": {
+        const error = this.secretError?.requestId === request.requestId ? this.secretError.message : undefined;
+        this.secretError = undefined;
+        this.swapInput(
+          new SecretPrompt(
+            request,
+            (answer) => {
+              answered(answer.type === "save" ? `${request.title}: saved` : `${request.title}: declined`, answer.type !== "save");
+              this.handlers.onSecretAnswer(request.requestId, answer);
+            },
+            error,
+          ),
+        );
+        return;
+      }
+      case "question":
+        this.swapInput(
+          new QuestionPrompt(
+            request,
+            (answers) => {
+              const echo = request.questions
+                .map((question) => {
+                  const answer = answers[question.id];
+                  return typeof answer === "string" ? answer : (answer ?? []).join(", ");
+                })
+                .join(" · ");
+              answered(echo, false);
+              this.handlers.onQuestionAnswer(request.requestId, answers);
+            },
+            () => {
+              answered("Dismissed", true);
+              this.handlers.onQuestionDismiss(request.requestId);
+            },
+          ),
+        );
+        return;
+    }
   }
 
   /** `/permission` picker, the current mode marked; resolves undefined on cancel. */
@@ -477,8 +553,8 @@ export class App {
       const done = (value: string | undefined) => {
         this.swapInput(this.editor);
         resolve(value);
-        // An approval that arrived while the picker was open takes over now.
-        this.showApproval();
+        // A request that arrived while the picker was open takes over now.
+        this.showRequest();
       };
       this.swapInput(new Picker(header, items, done, () => done(undefined)));
     });
@@ -817,7 +893,13 @@ export class App {
     }
     const subagentKey = this.subagentInput(data);
     if (subagentKey) return subagentKey;
-    if (matchesKey(data, "escape") && this.state === "running" && this.waitingOn === undefined) {
+    // Over a picker or request prompt, Esc belongs to it (e.g. declines a secret mid-run).
+    if (
+      matchesKey(data, "escape") &&
+      this.input === this.editor &&
+      this.state === "running" &&
+      this.waitingOn === undefined
+    ) {
       this.handlers.onInterrupt();
       return { consume: true };
     }

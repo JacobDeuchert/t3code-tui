@@ -4,6 +4,7 @@ import { escapeDecision } from "./approval.js";
 import type { ApprovalRequest } from "../net/types.js";
 
 const request = (decisions: ApprovalRequest["options"][number]["decision"][]): ApprovalRequest => ({
+  kind: "approval",
   requestId: "r",
   title: "Run command",
   detail: undefined,

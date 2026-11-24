@@ -9,12 +9,17 @@ import type {
   RuntimeMode,
 } from "../../vendor/t3code/contracts/index.js";
 import { backgroundWorkHoldsCompletion } from "../../vendor/t3code/shared/orchestrationV2PendingBackgroundWork.js";
+import { secretRequestPageUrl } from "../../vendor/t3code/contracts/secretRequest.js";
 import type { TuiOptionDescriptor, TuiServerConfig } from "./rpc.js";
 import type {
   ApprovalRequest,
   EffortState,
   ModelChoice,
+  PendingRequest,
   PromptCacheTtlLookup,
+  QuestionRequest,
+  SecretInput,
+  SecretRequest,
   SubagentInfo,
   SubagentStatus,
   ThreadState,
@@ -504,49 +509,126 @@ const DEFAULT_APPROVAL_OPTIONS: ApprovalRequest["options"] = [
   { decision: "decline", label: "No" },
 ];
 
-type ApprovalProjection = Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems">;
+type RequestProjection = Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems"> & {
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
+};
+type TurnItem = OrchestrationV2ThreadProjection["turnItems"][number];
+type ItemOf<T extends TurnItem["type"]> = Extract<TurnItem, { type: T }>;
 
 /**
- * The oldest approval still waiting on the user that this client can answer:
- * its runtime request is pending and the provider can still take a reply.
+ * The oldest request still waiting on the user: an approval or question whose
+ * runtime request the provider can still take a reply for, or a secret/link
+ * card asked in this thread (a fork's inherited cards are answered where asked).
  */
-export function pendingApproval(projection: ApprovalProjection | undefined): ApprovalRequest | undefined {
+export function pendingRequest(projection: RequestProjection | undefined): PendingRequest | undefined {
   if (!projection) return undefined;
   const answerable = new Set(
     projection.runtimeRequests
       .filter((request) => request.status === "pending" && request.responseCapability.type !== "not_resumable")
       .map((request) => request.id as string),
   );
-  if (answerable.size === 0) return undefined;
-  let oldest: Extract<OrchestrationV2ThreadProjection["turnItems"][number], { type: "approval_request" }> | undefined;
+  const local = projection.thread.id;
+  let oldest: TurnItem | undefined;
   for (const item of projection.turnItems) {
-    if (item.type !== "approval_request" || !answerable.has(item.requestId)) continue;
-    if (!oldest || item.ordinal < oldest.ordinal) oldest = item;
+    const waiting =
+      item.type === "approval_request" || item.type === "user_input_request"
+        ? answerable.has(item.requestId)
+        : item.type === "secret_request"
+          ? item.secretStatus === "pending" && item.threadId === local
+          : item.type === "link_request"
+            ? item.linkStatus === "pending" && item.threadId === local
+            : false;
+    if (waiting && (!oldest || item.ordinal < oldest.ordinal)) oldest = item;
   }
-  if (!oldest) return undefined;
-  const title = APPROVAL_TITLES[oldest.requestKind] ?? "Approve";
+  switch (oldest?.type) {
+    case "approval_request":
+      return approvalRequest(oldest);
+    case "user_input_request":
+      return questionRequest(oldest, projection.runtimeRequests);
+    case "secret_request":
+      return secretRequest(oldest);
+    case "link_request":
+      return {
+        kind: "unsupported",
+        requestId: oldest.id,
+        title: "Link another machine",
+        detail: [oldest.reason.trim(), oldest.url].filter(Boolean).join(" · ") || undefined,
+      };
+    default:
+      return undefined;
+  }
+}
+
+function approvalRequest(item: ItemOf<"approval_request">): ApprovalRequest {
+  const title = APPROVAL_TITLES[item.requestKind] ?? "Approve";
   const override =
-    oldest.fullAccessOverride === "ask_rule"
+    item.fullAccessOverride === "ask_rule"
       ? "asked despite full access: one of your ask rules matched"
-      : oldest.fullAccessOverride === "provider_check"
+      : item.fullAccessOverride === "provider_check"
         ? "asked despite full access: the provider always checks this"
         : undefined;
-  const reason = [oldest.reason?.trim(), override].filter(Boolean).join(" · ") || undefined;
-  const detail = oldest.prompt?.trim() || oldest.appName || oldest.title?.trim() || undefined;
+  const reason = [item.reason?.trim(), override].filter(Boolean).join(" · ") || undefined;
+  const detail = item.prompt?.trim() || item.appName || item.title?.trim() || undefined;
   return {
-    requestId: oldest.requestId,
-    title: oldest.requestKind === "mcp-elicitation" && oldest.appName ? `${oldest.appName} asks` : title,
+    kind: "approval",
+    requestId: item.requestId,
+    title: item.requestKind === "mcp-elicitation" && item.appName ? `${item.appName} asks` : title,
     detail,
     reason,
     options:
-      oldest.options && oldest.options.length > 0
-        ? oldest.options.map((option) => ({
+      item.options && item.options.length > 0
+        ? item.options.map((option) => ({
             decision: option.decision,
             label: option.label,
             ...(option.warning ? { warning: option.warning } : {}),
           }))
         : DEFAULT_APPROVAL_OPTIONS,
   };
+}
+
+function questionRequest(
+  item: ItemOf<"user_input_request">,
+  requests: RequestProjection["runtimeRequests"],
+): QuestionRequest {
+  const capability = requests.find((request) => request.id === item.requestId)?.responseCapability.type;
+  return {
+    kind: "question",
+    requestId: item.requestId,
+    questions: item.questions.map((question) => ({
+      id: question.id,
+      header: question.header,
+      question: question.question,
+      options: question.options.map((option) => ({
+        label: option.label,
+        description: option.description,
+        ...(option.value !== undefined ? { value: option.value } : {}),
+      })),
+      multiSelect: question.multiSelect ?? false,
+      allowCustomAnswer: question.allowCustomAnswer !== false,
+    })),
+    // Upstream derivePendingThreadRequests: message-mode questions may be dismissed.
+    dismissible: item.responseMode === "message" || capability === "message",
+  };
+}
+
+function secretRequest(item: ItemOf<"secret_request">): SecretRequest {
+  const inputs: SecretInput[] =
+    item.fields === undefined
+      ? [{ key: "", label: item.label, placeholder: item.placeholder ?? "Paste the secret", secret: true }]
+      : item.fields.map((field) => ({
+          key: field.name,
+          label: field.label,
+          placeholder: field.placeholder ?? "",
+          secret: field.secret !== false,
+        }));
+  // Only http(s), so an agent cannot make the link open another scheme (upstream secretRequestLink).
+  const url = item.url ? secretRequestPageUrl(item.url)?.href : undefined;
+  // Upstream secretRequestPrivacyNote.
+  const privacy =
+    item.delivery !== "file"
+      ? "Stored securely, never shown to the agent"
+      : `Kept out of chat, in a private file${item.fields === undefined ? "" : "s"} this agent's commands can read for 24 hours`;
+  return { kind: "secret", requestId: item.id, title: item.label, reason: item.reason.trim(), url, privacy, inputs };
 }
 
 /** Upstream VISIT_DISPATCH_THROTTLE_MS: visits at most this often while a run streams. */

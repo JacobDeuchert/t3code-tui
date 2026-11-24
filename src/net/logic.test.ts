@@ -10,7 +10,7 @@ import {
   latestThreadForProject,
   modelChangeBlockReason,
   nextEffort,
-  pendingApproval,
+  pendingRequest,
   promptCacheExpiry,
   resolveEffort,
   resolveModel,
@@ -422,7 +422,7 @@ test("threadSupportsProviderHandoff follows the session capability, else the thr
   assert.equal(threadSupportsProviderHandoff(undefined), false);
 });
 
-test("pendingApproval returns the oldest answerable pending approval", () => {
+test("pendingRequest returns the oldest answerable pending approval", () => {
   const request = (id: string, status: string, capability = "live") => ({
     id,
     status,
@@ -438,25 +438,29 @@ test("pendingApproval returns the oldest answerable pending approval", () => {
     ...extra,
   });
   const projection = (requests: unknown[], items: unknown[]) =>
-    ({ runtimeRequests: requests, turnItems: items }) as unknown as Parameters<typeof pendingApproval>[0];
+    ({ thread: { id: "t1" }, runtimeRequests: requests, turnItems: items }) as unknown as Parameters<
+      typeof pendingRequest
+    >[0];
 
-  assert.equal(pendingApproval(undefined), undefined);
-  assert.equal(pendingApproval(projection([request("r1", "resolved")], [approval("r1", 1)])), undefined);
-  assert.equal(pendingApproval(projection([request("r1", "pending", "not_resumable")], [approval("r1", 1)])), undefined);
+  assert.equal(pendingRequest(undefined), undefined);
+  assert.equal(pendingRequest(projection([request("r1", "resolved")], [approval("r1", 1)])), undefined);
+  assert.equal(pendingRequest(projection([request("r1", "pending", "not_resumable")], [approval("r1", 1)])), undefined);
 
-  const oldest = pendingApproval(
+  const oldest = pendingRequest(
     projection(
       [request("r1", "pending"), request("r2", "pending")],
       [{ type: "assistant_message", ordinal: 0 }, approval("r2", 5), approval("r1", 3, { reason: "outside workspace" })],
     ),
   );
-  assert.equal(oldest?.requestId, "r1");
+  assert.equal(oldest?.kind, "approval");
+  if (oldest?.kind !== "approval") return;
+  assert.equal(oldest.requestId, "r1");
   assert.equal(oldest?.title, "Run command");
   assert.equal(oldest?.detail, "cmd r1");
   assert.equal(oldest?.reason, "outside workspace");
   assert.deepEqual(oldest?.options.map((option) => option.decision), ["accept", "acceptForSession", "decline"]);
 
-  const custom = pendingApproval(
+  const custom = pendingRequest(
     projection(
       [request("r3", "pending")],
       [approval("r3", 1, {
@@ -466,7 +470,8 @@ test("pendingApproval returns the oldest answerable pending approval", () => {
       })],
     ),
   );
-  assert.equal(custom?.title, "Edit file");
+  if (custom?.kind !== "approval") return assert.fail("expected an approval");
+  assert.equal(custom.title, "Edit file");
   assert.match(custom?.reason ?? "", /ask rules/);
   assert.deepEqual(custom?.options, [
     { decision: "accept", label: "Apply" },
@@ -562,4 +567,67 @@ test("listSubagents names each subagent's model: child thread, launch selection,
     ],
   );
   assert.equal(listSubagents(projection)[0]?.model, undefined);
+});
+
+test("pendingRequest covers secret cards, questions and link requests", () => {
+  const base = (id: string, ordinal: number, extra: Record<string, unknown>) => ({
+    id,
+    threadId: "t1",
+    ordinal,
+    title: null,
+    ...extra,
+  });
+  const secret = (id: string, ordinal: number, extra: Record<string, unknown> = {}) =>
+    base(id, ordinal, { type: "secret_request", label: "npm token", reason: "publish", secretStatus: "pending", ...extra });
+  const projection = (items: unknown[], requests: unknown[] = []) =>
+    ({ thread: { id: "t1" }, runtimeRequests: requests, turnItems: items }) as unknown as Parameters<
+      typeof pendingRequest
+    >[0];
+
+  const single = pendingRequest(
+    projection([secret("s1", 2, { delivery: "file", url: "https://www.npmjs.com/settings/~/tokens", placeholder: "npm_..." })]),
+  );
+  assert.equal(single?.kind, "secret");
+  if (single?.kind !== "secret") return;
+  assert.equal(single.requestId, "s1");
+  assert.equal(single.url, "https://www.npmjs.com/settings/~/tokens");
+  assert.match(single.privacy, /private file this agent/);
+  assert.deepEqual(single.inputs, [{ key: "", label: "npm token", placeholder: "npm_...", secret: true }]);
+
+  // Answered, inherited (another thread's) and non-http links are not offered.
+  assert.equal(pendingRequest(projection([secret("s1", 2, { secretStatus: "saved" })])), undefined);
+  assert.equal(pendingRequest(projection([secret("s1", 2, { threadId: "parent" })])), undefined);
+  const fields = pendingRequest(
+    projection([
+      secret("s2", 3, {
+        url: "javascript:alert(1)",
+        fields: [{ name: "user", label: "Email", secret: false }, { name: "pass", label: "Password" }],
+      }),
+    ]),
+  );
+  if (fields?.kind !== "secret") return assert.fail("expected a secret");
+  assert.equal(fields.url, undefined);
+  assert.match(fields.privacy, /^Stored securely/);
+  assert.deepEqual(
+    fields.inputs.map((input) => [input.key, input.secret]),
+    [["user", false], ["pass", true]],
+  );
+
+  const question = base("q-item", 1, {
+    type: "user_input_request",
+    requestId: "q1",
+    questions: [{ id: "x", header: "Pick", question: "Which?", options: [{ label: "A", description: "a" }] }],
+  });
+  const live = { id: "q1", status: "pending", responseCapability: { type: "live", providerSessionId: "s" } };
+  const asked = pendingRequest(projection([secret("s1", 2), question], [live]));
+  if (asked?.kind !== "question") return assert.fail("expected the older question");
+  assert.equal(asked.requestId, "q1");
+  assert.equal(asked.dismissible, false);
+  assert.deepEqual(asked.questions[0]?.multiSelect, false);
+  assert.deepEqual(asked.questions[0]?.allowCustomAnswer, true);
+
+  const link = pendingRequest(
+    projection([base("l1", 1, { type: "link_request", reason: "deploy", url: "https://vps", linkStatus: "pending" })]),
+  );
+  assert.equal(link?.kind, "unsupported");
 });

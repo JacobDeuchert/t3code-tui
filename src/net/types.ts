@@ -12,6 +12,7 @@ export type ApprovalDecision = "accept" | "acceptForSession" | "acceptAlways" | 
 
 /** A pending tool/permission approval the user can answer from the TUI. */
 export interface ApprovalRequest {
+  kind: "approval";
   requestId: string;
   /** "Run command", "Edit file", … */
   title: string;
@@ -21,6 +22,67 @@ export interface ApprovalRequest {
   reason: string | undefined;
   options: readonly { decision: ApprovalDecision; label: string; warning?: string }[];
 }
+
+/** One value a secret card asks for. */
+export interface SecretInput {
+  /** Key in the answer's values: the field name, or "" for a single-value card. */
+  key: string;
+  label: string;
+  placeholder: string;
+  /** Masked while typed; false for e.g. an email. */
+  secret: boolean;
+}
+
+/** An agent asked for a secret (request_secret); the value never enters the thread. */
+export interface SecretRequest {
+  kind: "secret";
+  /** The secret_request turn item's id. */
+  requestId: string;
+  title: string;
+  reason: string;
+  /** http(s) page where the user gets the value, if the agent named one. */
+  url: string | undefined;
+  /** Where the value ends up, e.g. "in a private file this agent's commands can read". */
+  privacy: string;
+  inputs: readonly SecretInput[];
+}
+
+export type SecretAnswer =
+  | { type: "save"; values: Readonly<Record<string, string>> }
+  | { type: "decline" };
+
+export interface Question {
+  id: string;
+  header: string;
+  question: string;
+  options: readonly { label: string; description: string; value?: string }[];
+  multiSelect: boolean;
+  /** Whether a typed answer is accepted besides the options. */
+  allowCustomAnswer: boolean;
+}
+
+/** The agent asked the user questions (AskUserQuestion & co.). */
+export interface QuestionRequest {
+  kind: "question";
+  requestId: string;
+  questions: readonly Question[];
+  /** The provider takes no structured reply; Esc dismisses it. */
+  dismissible: boolean;
+}
+
+/** Answers keyed by question id: an option value/label, several for multi-select, or typed text. */
+export type QuestionAnswers = Readonly<Record<string, string | readonly string[]>>;
+
+/** Something the TUI can only point at; answered in the T3 Code app. */
+export interface UnsupportedRequest {
+  kind: "unsupported";
+  requestId: string;
+  title: string;
+  detail: string | undefined;
+}
+
+/** The oldest thing the agent is waiting on the user for. */
+export type PendingRequest = ApprovalRequest | SecretRequest | QuestionRequest | UnsupportedRequest;
 
 export type ActivityTone = "tool" | "approval" | "error";
 
@@ -82,8 +144,8 @@ export interface NetEvents {
    * when the model has no effort setting.
    */
   onModel: (label: string, effort: EffortState | undefined) => void;
-  /** The oldest approval waiting on the user; undefined once none is pending. */
-  onApproval: (request: ApprovalRequest | undefined) => void;
+  /** The oldest request waiting on the user; undefined once none is pending. */
+  onPendingRequest: (request: PendingRequest | undefined) => void;
   /**
    * Subagents of the attached thread worth showing below the status line:
    * those still working, those of the latest run, and the one being viewed.
@@ -249,6 +311,15 @@ export interface Session {
   setPermissionMode: (mode: PermissionMode) => void;
   /** Answer a pending approval request. */
   respondToApproval: (requestId: string, decision: ApprovalDecision) => void;
+  /**
+   * Answer a secret request. Rejects with a message that never contains the
+   * value, so the caller can show it and ask again.
+   */
+  answerSecret: (requestId: string, answer: SecretAnswer) => Promise<void>;
+  /** Answer a pending question request. */
+  answerQuestion: (requestId: string, answers: QuestionAnswers) => void;
+  /** Dismiss a question request the provider takes no structured reply for. */
+  dismissQuestion: (requestId: string) => void;
   /** Settle the attached thread (mark it done). */
   settle: () => void;
   /** Snooze the attached thread until `until`. */

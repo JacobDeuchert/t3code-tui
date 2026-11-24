@@ -46,7 +46,8 @@ commands: /resume switch to another thread in this folder · /new start a new th
 
 keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
       Ctrl+S stash the prompt (it returns after the next prompt or command)
-      approvals: 1-9 or ↑↓ Enter to answer · Esc deny
+      approvals/questions: 1-9 or ↑↓ Enter to answer · Esc deny
+      secrets: type or paste, Enter save · Esc decline (values never enter the thread)
       Ctrl+C Ctrl+C / Ctrl+D quit (detach)
       plus any [[panels]] keys from config.toml (herdr floating panels)`;
 
@@ -359,6 +360,14 @@ export async function main(): Promise<void> {
       }
     },
     onApprovalDecision: (requestId, decision) => session?.respondToApproval(requestId, decision),
+    onSecretAnswer: (requestId, answer) => {
+      if (!session) return app.secretFailed(requestId, "not connected — the secret was not sent");
+      session.answerSecret(requestId, answer).catch((error: unknown) => {
+        app.secretFailed(requestId, error instanceof Error ? error.message : "Could not answer the secret request.");
+      });
+    },
+    onQuestionAnswer: (requestId, answers) => session?.answerQuestion(requestId, answers),
+    onQuestionDismiss: (requestId) => session?.dismissQuestion(requestId),
     onKeyAction: (key) => {
       const panel = panelsByKey.get(key);
       if (!panel) return;
@@ -503,7 +512,7 @@ export async function main(): Promise<void> {
           app.setModelLabel(label);
           app.setEffort(effort?.value ?? null);
         },
-        onApproval: (request) => app.setApproval(request),
+        onPendingRequest: (request) => app.setPendingRequest(request),
         onNote: (text) => app.addNote(text),
         onError: (text) => {
           app.setState("error");
