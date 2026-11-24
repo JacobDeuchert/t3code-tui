@@ -7,9 +7,9 @@ import {
 export const SLASH_COMMANDS = [
   { name: "resume", description: "Resume a different thread in this folder" },
   { name: "new", description: "Start a new thread in this folder" },
+  { name: "new-settle", description: "Settle this thread and start a new one" },
   { name: "copy-id", description: "Copy this thread's ID to the clipboard" },
   { name: "settle", description: "Settle this thread (mark it done)" },
-  { name: "settle-new", description: "Settle this thread and start a new one" },
   { name: "snooze", description: "Snooze this thread: pick a time, or /snooze 2h | 18:00 | monday" },
   { name: "agents", description: "View one of this thread's subagents (Esc returns)" },
   { name: "side", description: "Ask a side question in a side chat: /side <question>, or /side to reopen the last one" },

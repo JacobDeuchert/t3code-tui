@@ -40,7 +40,7 @@ usage:
   t3t --demo          UI playground without a server
 
 commands: /resume switch to another thread in this folder · /new start a new thread
-          /settle-new settle this thread and start a new one
+          /new-settle settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
           /permission [ask|edits|auto|full] set the permission mode
           /side <question> (or /btw) ask in a side chat window · /side reopens it
@@ -328,7 +328,7 @@ export async function main(): Promise<void> {
           app.setTitle("t3code-tui");
           showBanner("new");
           return;
-        case "settle-new": {
+        case "new-settle": {
           const settled = current.hasThread();
           if (settled) current.settle();
           app.resetTranscript();
