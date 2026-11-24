@@ -1,4 +1,4 @@
-// Vendored from t3code 3ddc803326 — packages/contracts/src/vcs.ts
+// Vendored from t3code fbcb3f2beb — packages/contracts/src/vcs.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import * as Schema from "effect/Schema";
@@ -263,7 +263,22 @@ export class VcsUnsupportedOperationError extends Schema.TaggedError<VcsUnsuppor
   }
 }
 
+export class VcsCheckpointStorageError extends Schema.TaggedError<VcsCheckpointStorageError>()(
+  "VcsCheckpointStorageError",
+  {
+    operation: Schema.String,
+    cwd: Schema.String,
+    stage: Schema.Literals(["isolate", "publish"]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Could not ${this.stage} checkpoint objects.`;
+  }
+}
+
 export const VcsError = Schema.Union([
+  VcsCheckpointStorageError,
   VcsProcessSpawnError,
   VcsProcessExitError,
   VcsProcessTimeoutError,

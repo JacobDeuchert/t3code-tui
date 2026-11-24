@@ -1,4 +1,4 @@
-// Vendored from t3code 3ddc803326 — packages/contracts/src/providerInstance.ts
+// Vendored from t3code fbcb3f2beb — packages/contracts/src/providerInstance.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import * as Effect from "effect/Effect";
@@ -56,7 +56,7 @@ export const ProviderInstanceEnvironmentVariable = StoredProviderInstanceEnviron
       typeof StoredProviderInstanceEnvironmentVariable.Type
     >({
       decode: ({ secret, ...variable }) =>
-        secret === undefined ? variable : { ...variable, value: secret },
+        secret === undefined ? variable : { ...variable, value: secret, sensitive: true },
       encode: ({ value, ...variable }) =>
         typeof value === "string"
           ? { ...variable, value }

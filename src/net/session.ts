@@ -482,7 +482,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   };
 
   const handleShellItem = (item: OrchestrationV2ShellStreamItem) => {
-    if (item.kind === "synchronized") return;
+    // snapshot-required only answers subscribers that set httpSnapshotFallback; we never do.
+    if (item.kind === "synchronized" || item.kind === "snapshot-required") return;
     if (item.kind === "snapshot") {
       shellSnapshot = mergeShellSnapshotProjects(
         shellSnapshot,

@@ -1,4 +1,4 @@
-// Vendored from t3code 3ddc803326 — packages/contracts/src/providerRuntime.ts
+// Vendored from t3code fbcb3f2beb — packages/contracts/src/providerRuntime.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import * as Effect from "effect/Effect";

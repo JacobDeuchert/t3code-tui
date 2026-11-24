@@ -27,6 +27,7 @@ const packageImports = (depth: string): Rewrite[] => [
 
 // Transitive closure of what src/net imports (orchestrationV2 drags in most of these).
 const contracts = [
+  "assistantCitations",
   "auth",
   "baseSchemas",
   "chatAttachment",
@@ -34,6 +35,7 @@ const contracts = [
   "composerContext",
   "environment",
   "guestShare",
+  "issue",
   "model",
   "modelSelection",
   "orchestrationDispatch",
@@ -47,10 +49,12 @@ const contracts = [
   "providerUsageLimits",
   "pullRequest",
   "secretReference",
+  "secretRequest",
   "sourceControl",
   "threadSearch",
   "threadPullRequest",
   "threadTags",
+  "threadTitle",
   "usageLimitSourceId",
   "vcs",
 ];
