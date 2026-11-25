@@ -5,18 +5,19 @@ import {
 } from "@earendil-works/pi-tui";
 
 export const SLASH_COMMANDS = [
-  { name: "resume", description: "Resume a different thread in this folder" },
-  { name: "new", description: "Start a new thread in this folder" },
-  { name: "new-settle", description: "Settle this thread and start a new one" },
-  { name: "copy-id", description: "Copy this thread's ID to the clipboard" },
-  { name: "settle", description: "Settle this thread (mark it done)" },
-  { name: "snooze", description: "Snooze this thread: pick a time, or /snooze 2h | 18:00 | monday" },
-  { name: "agents", description: "View one of this thread's subagents (Esc returns)" },
-  { name: "side", description: "Ask a side question in a side chat: /side <question>, or /side to reopen the last one" },
-  { name: "btw", description: "Same as /side: /btw <question>" },
-  { name: "model", description: "Switch to one of your favorite models" },
-  { name: "permission", description: "Set the permission mode: pick one, or /permission ask | edits | auto | full" },
-  { name: "status", description: "Show connection, thread, model and key bindings" },
+  { name: "resume", description: "Resume another thread" },
+  { name: "new", description: "Start a new thread" },
+  { name: "new-settle", description: "Settle and start a new thread" },
+  { name: "copy-id", description: "Copy the thread ID" },
+  { name: "settle", description: "Mark this thread done" },
+  { name: "snooze", description: "Snooze this thread [2h | 18:00 | monday]" },
+  { name: "agents", description: "View a subagent" },
+  { name: "side", description: "Side chat [question]" },
+  { name: "btw", description: "Alias for /side" },
+  { name: "model", description: "Switch model" },
+  { name: "permission", description: "Permission mode [ask | edits | auto | full]" },
+  { name: "status", description: "Connection, thread and model" },
+  { name: "help", description: "Keys and commands" },
 ] as const satisfies readonly SlashCommand[];
 
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];

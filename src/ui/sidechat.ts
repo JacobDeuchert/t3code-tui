@@ -212,7 +212,7 @@ export class SideChatPanel implements Component, Focusable {
       const elapsed = formatDuration(Date.now() - this.runningSince);
       lines.push(truncateToWidth(colors.accent("Working… ") + dim(`(${elapsed} · esc to interrupt)`), width));
     } else if (this.input === this.editor) {
-      lines.push(truncateToWidth(dim("Enter ask · Esc close (it stays; /side reopens) · PgUp/PgDn scroll"), width));
+      lines.push(truncateToWidth(dim("Esc close · PgUp/PgDn scroll"), width));
     }
     return lines;
   }

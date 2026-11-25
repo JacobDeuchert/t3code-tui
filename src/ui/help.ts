@@ -1,0 +1,22 @@
+import { SLASH_COMMANDS } from "./commands.js";
+import type { WelcomeInfo } from "./welcome.js";
+
+const KEYS: ReadonlyArray<readonly [string, string]> = [
+  ["Enter", "send"],
+  ["Esc", "interrupt"],
+  ["Ctrl+X", "cycle effort"],
+  ["Ctrl+S", "stash prompt"],
+  ["Ctrl+C", "clear prompt (twice: quit)"],
+  ["Ctrl+D", "quit (detach)"],
+  ["↓", "subagents (on an empty prompt)"],
+];
+
+/** Key bindings and slash commands, shown by /help. */
+export function helpInfo(): WelcomeInfo {
+  return {
+    title: "help",
+    rows: [...KEYS, ...SLASH_COMMANDS.map((command) => [`/${command.name}`, command.description] as const)],
+  };
+}
+
+export const HELP_HINT = "/help for keys and commands";

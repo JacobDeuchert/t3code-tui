@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { App } from "../ui/app.js";
+import { HELP_HINT, helpInfo } from "../ui/help.js";
 import { colors } from "../ui/theme.js";
 import {
   loadDefaultModel,
@@ -243,6 +244,10 @@ export async function main(): Promise<void> {
         showStatus();
         return;
       }
+      if (name === "help") {
+        app.showWelcome(helpInfo());
+        return;
+      }
       const current = session;
       if (!current) {
         app.addNote(`/${name} is available once connected`);
@@ -326,7 +331,7 @@ export async function main(): Promise<void> {
           app.resetTranscript();
           current.newThread();
           app.setTitle("t3code-tui");
-          showBanner("new");
+          showBanner();
           return;
         case "new-settle": {
           const settled = current.hasThread();
@@ -334,7 +339,8 @@ export async function main(): Promise<void> {
           app.resetTranscript();
           current.newThread();
           app.setTitle("t3code-tui");
-          showBanner(settled ? "new (previous thread settled)" : "new");
+          showBanner();
+          if (settled) app.addNote("previous thread settled");
           return;
         }
         case "permission": {
@@ -375,7 +381,8 @@ export async function main(): Promise<void> {
               app.resetTranscript();
               current.newThread(candidate.favorite);
               app.setTitle("t3code-tui");
-              showBanner(`new with ${candidate.label}`);
+              showBanner();
+              app.addNote(`new thread with ${candidate.label}`);
               return;
             }
             current.setModel(candidate.favorite);
@@ -444,29 +451,14 @@ export async function main(): Promise<void> {
       panelRows.push(["panels", colors.warn("disabled — not running inside herdr")]);
     }
   }
-  const hints = [
-    "Enter send · Esc interrupt · Ctrl+X cycle effort",
-    "Ctrl+S stash prompt · Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit (detach)",
-    "/resume switch thread · /new new thread · /model switch model · /permission mode · /status this info",
-    "↓ on an empty prompt: subagents (Enter view, Esc back) · /agents all subagents",
-    "/side <question> side chat window (Esc closes, /side reopens)",
-  ];
-  function showBanner(thread: string): void {
+  function showBanner(): void {
     app.showWelcome({
       title: "t3code-tui",
-      rows: [["server", serverUrl], dirRow, ["thread", thread], ...panelRows],
-      hints,
+      rows: [["server", serverUrl], dirRow, ...panelRows],
+      hints: [HELP_HINT],
     });
   }
-  showBanner(
-    resumeThreadId !== undefined
-      ? `resume ${resumeThreadId}`
-      : values.resume
-        ? "resume (pick below)"
-        : values.continue
-          ? "continue latest"
-          : "new",
-  );
+  showBanner();
 
   function showStatus(): void {
     const thread = session?.currentThread();
@@ -483,7 +475,6 @@ export async function main(): Promise<void> {
           : []),
         ...panelRows,
       ],
-      hints,
     });
   }
 

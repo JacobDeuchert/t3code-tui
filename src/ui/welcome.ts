@@ -5,8 +5,8 @@ export interface WelcomeInfo {
   title: string;
   /** Label/value rows, e.g. ["server", "http://localhost:3773"]. */
   rows: ReadonlyArray<readonly [string, string]>;
-  /** Free-form hint lines below the rows (key bindings). */
-  hints: readonly string[];
+  /** Dim lines below the rows. */
+  hints?: readonly string[];
 }
 
 const MAX_WIDTH = 80;
@@ -19,10 +19,11 @@ export class Welcome implements Component {
 
   render(width: number): string[] {
     const labelWidth = Math.max(0, ...this.info.rows.map(([label]) => label.length));
+    const hints = this.info.hints ?? [];
     const body = [
       ...this.info.rows.map(([label, value]) => dim(label.padEnd(labelWidth)) + "  " + value),
-      ...(this.info.hints.length > 0 ? [""] : []),
-      ...this.info.hints.map((hint) => dim(hint)),
+      ...(hints.length > 0 ? [""] : []),
+      ...hints.map((hint) => dim(hint)),
     ];
     const title = ` ${bold(colors.accent(this.info.title))} `;
     const contentWidth = Math.max(visibleWidth(title) + 1, ...body.map(visibleWidth));

@@ -1,4 +1,5 @@
 import { App } from "../ui/app.js";
+import { HELP_HINT, helpInfo } from "../ui/help.js";
 import type { SubagentInfo } from "../net/types.js";
 
 const REPLY = `# Demo response
@@ -24,12 +25,8 @@ const CHUNK_SIZE = 5;
 const DELAYS_MS = [30, 45, 60, 80] as const;
 const DEMO_ROWS: [string, string][] = [["server", "none — replies are canned"]];
 const DEMO_HINTS = [
-  "Enter send · Esc interrupt · Ctrl+X cycle effort · Ctrl+S stash prompt",
-  "Ctrl+C clear prompt · Ctrl+C Ctrl+C / Ctrl+D quit",
-  "/status this info · a prompt with \"approve\" asks for an approval,",
-  "\"secret\" (or \"secret login\") for a secret card, \"question\" for questions",
-  "a prompt with \"agent\" spawns subagents: ↓ on an empty prompt selects one, Esc returns",
-  "/side <question> opens a side chat window (Esc closes, /side reopens)",
+  HELP_HINT,
+  'try prompts with "approve", "secret", "question" or "agent"',
 ];
 
 export function runDemo(): void {
@@ -294,11 +291,14 @@ export function runDemo(): void {
         if (arg !== undefined) sideReply(arg);
         return;
       }
+      if (name === "help") {
+        app.showWelcome(helpInfo());
+        return;
+      }
       if (name === "status") {
         app.showWelcome({
           title: "status",
           rows: [...DEMO_ROWS, ...app.statusRows()],
-          hints: DEMO_HINTS,
         });
         return;
       }
