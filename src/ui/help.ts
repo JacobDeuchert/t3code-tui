@@ -18,5 +18,3 @@ export function helpInfo(): WelcomeInfo {
     rows: [...KEYS, ...SLASH_COMMANDS.map((command) => [`/${command.name}`, command.description] as const)],
   };
 }
-
-export const HELP_HINT = "/help for keys and commands";

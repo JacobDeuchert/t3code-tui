@@ -1,5 +1,5 @@
 import { App } from "../ui/app.js";
-import { HELP_HINT, helpInfo } from "../ui/help.js";
+import { helpInfo } from "../ui/help.js";
 import type { SubagentInfo } from "../net/types.js";
 
 const REPLY = `# Demo response
@@ -25,7 +25,6 @@ const CHUNK_SIZE = 5;
 const DELAYS_MS = [30, 45, 60, 80] as const;
 const DEMO_ROWS: [string, string][] = [["server", "none — replies are canned"]];
 const DEMO_HINTS = [
-  HELP_HINT,
   'try prompts with "approve", "secret", "question" or "agent"',
 ];
 

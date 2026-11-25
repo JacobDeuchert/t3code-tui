@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { App } from "../ui/app.js";
-import { HELP_HINT, helpInfo } from "../ui/help.js";
+import { helpInfo } from "../ui/help.js";
 import { colors } from "../ui/theme.js";
 import {
   loadDefaultModel,
@@ -455,7 +455,6 @@ export async function main(): Promise<void> {
     app.showWelcome({
       title: "t3code-tui",
       rows: [["server", serverUrl], dirRow, ...panelRows],
-      hints: [HELP_HINT],
     });
   }
   showBanner();
