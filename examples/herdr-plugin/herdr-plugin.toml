@@ -5,31 +5,27 @@ min_herdr_version = "0.8.0"
 description = "Floating panels opened from t3code-tui keybinds"
 platforms = ["linux", "macos"]
 
-# Floating panels opened by t3code-tui keybinds. `placement = "popup"` gives a
-# session-modal terminal float: it owns all input (Escape included), leaves the
-# tiled layout alone, and closes when the command exits. The TUI passes the
+# Panels opened by t3code-tui keybinds. `placement = "overlay"`: a real pane
+# zoomed over the current one; it leaves the tiled layout alone, closes when
+# the command exits and gives focus and zoom back. Not "popup": a popup is
+# session-modal and takes every key, herdr's prefix included, so herdr keys
+# (prefix+x to close, pane focus) would not reach herdr. The TUI passes the
 # thread's cwd on each `plugin.pane.open`, so these run where the agent works.
 
 [[panes]]
 id = "lazygit"
 title = "lazygit"
-placement = "popup"
-width = "90%"
-height = "90%"
+placement = "overlay"
 command = ["lazygit"]
 
 [[panes]]
 id = "editor"
 title = "editor"
-placement = "popup"
-width = "95%"
-height = "95%"
+placement = "overlay"
 command = ["nvim", "."]
 
 [[panes]]
 id = "shell"
 title = "shell"
-placement = "popup"
-width = "80%"
-height = "60%"
+placement = "overlay"
 command = ["zsh"]

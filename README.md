@@ -69,10 +69,12 @@ the pane is released back to herdr's own detection.
 
 ## Floating panels (herdr)
 
-Keys in the TUI can open a herdr **plugin pane** — with `placement = "popup"` that is a
-session-modal terminal float that owns all input (Escape included), leaves the tiled layout
-alone, and closes when its command exits. Ideal for lazygit or an editor over the running
-thread; the agent keeps streaming underneath.
+Keys in the TUI can open a herdr **plugin pane**. The example plugin uses
+`placement = "overlay"`: a real pane zoomed over the thread that leaves the tiled layout
+alone, closes when its command exits and gives focus back. Ideal for lazygit or an editor
+over the running thread; the agent keeps streaming underneath. `popup` (a session-modal
+float) also works, but it takes every key, herdr's prefix included, so herdr keys cannot
+close or leave it.
 
 Link the example plugin (or copy it and edit the commands):
 
@@ -88,9 +90,9 @@ Then bind keys in `~/.config/t3code-tui/config.toml`:
 key = "ctrl+g"              # modifier chord — plain keys belong to the prompt
 plugin = "local.t3t-panels"
 entrypoint = "lazygit"
-placement = "popup"         # optional; the manifest's placement otherwise
-width = "90%"               # optional; cells (number) or percentage (string)
-height = "90%"
+placement = "overlay"       # optional; the manifest's placement otherwise
+# width = "90%"             # popup only; cells (number) or percentage (string)
+# height = "90%"
 label = "lazygit"           # optional; shown in the startup hint
 
 [[panels]]
