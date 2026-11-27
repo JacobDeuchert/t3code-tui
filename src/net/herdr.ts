@@ -34,6 +34,12 @@ export type HerdrAgentState = "idle" | "working" | "blocked" | "unknown";
 const AGENT_LABEL = "t3code";
 /** Report source: herdr orders reports per source by `seq`. */
 const REPORT_SOURCE = "t3code-tui";
+/**
+ * Pane token while a draft (no thread yet) has a prompt worth keeping. The
+ * herdr fork shows such a draft as a sidebar row; a draft without it is
+ * closed when the next thread is opened (workflow-hub D41 amd 2026-11-27).
+ */
+const DRAFT_PROMPT_TOKEN = "draft_prompt";
 
 export class HerdrClient {
   private socketPath: string | undefined;
@@ -41,6 +47,7 @@ export class HerdrClient {
   private nextId = 1;
   private lastSeq = 0;
   private lastReport: string | undefined;
+  private draftPrompt = false;
   /** Reports are chained so herdr sees them in order; failures never break the chain. */
   private reportChain: Promise<unknown> = Promise.resolve();
 
@@ -90,6 +97,19 @@ export class HerdrClient {
       state,
       seq: this.nextSeq(),
       ...(resumeArgv ? { resume_argv: resumeArgv } : {}),
+    });
+  }
+
+  /** Mark (or unmark) this pane as a draft with a prompt typed; repeats are skipped. */
+  reportDraftPrompt(typed: boolean): Promise<void> {
+    const paneId = this.paneId;
+    if (!this.socketPath || !paneId || typed === this.draftPrompt) return Promise.resolve();
+    this.draftPrompt = typed;
+    return this.enqueue("pane.report_metadata", {
+      pane_id: paneId,
+      source: REPORT_SOURCE,
+      tokens: { [DRAFT_PROMPT_TOKEN]: typed ? "1" : null },
+      seq: this.nextSeq(),
     });
   }
 

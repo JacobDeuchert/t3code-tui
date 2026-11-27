@@ -187,8 +187,19 @@ export async function main(): Promise<void> {
   let reportedThread: string | undefined;
   // Tell herdr what this pane is doing; once a thread exists, also how to
   // reopen it (`t3t -r <id>`) when herdr restores the pane after a restart.
+  // A draft (no thread yet) is worth keeping once a prompt is typed or sent;
+  // herdr closes untouched drafts when the next thread opens. The flag rides
+  // on the pane, so a thread clears it and /new starts untouched again.
+  let promptHasText = false;
+  let promptSent = false;
+  const reportDraftPrompt = () => {
+    const thread = session ? session.currentThread()?.id : resumeThreadId;
+    if (thread) promptSent = false;
+    void herdr.reportDraftPrompt(!thread && (promptHasText || promptSent));
+  };
   const reportToHerdr = (state: HerdrAgentState = herdrState) => {
     herdrState = state;
+    reportDraftPrompt();
     // Before the first connection only `-r <id>` names the thread; report it
     // anyway so herdr knows the pane even while the server is still down.
     const threadId = session ? session.currentThread()?.id : resumeThreadId;
@@ -237,6 +248,9 @@ export async function main(): Promise<void> {
     },
     onSubmit: (text, images) => {
       app.addUserMessage(text);
+      // Keeps the draft while its first prompt creates the thread.
+      promptSent = true;
+      reportDraftPrompt();
       session?.sendPrompt(text, images);
     },
     onInterrupt: () => session?.interrupt(),
@@ -424,6 +438,12 @@ export async function main(): Promise<void> {
     },
     onViewThread: (id) => viewThread(id),
     onQuit: () => quit(),
+    onPromptText: (hasText) => {
+      promptHasText = hasText;
+      // Submitting clears the editor before onSubmit runs; report after it,
+      // so a sent first prompt never flickers the draft to untouched.
+      queueMicrotask(reportDraftPrompt);
+    },
     onFocus: (now) => {
       focused = now;
       session?.viewingChanged();

@@ -71,6 +71,8 @@ export interface AppHandlers {
   onKeyAction?: (id: string) => void;
   /** The terminal (herdr pane) gained or lost focus. */
   onFocus?: (focused: boolean) => void;
+  /** The prompt editor went from empty to holding text, or back. */
+  onPromptText?: (hasText: boolean) => void;
   /** Show a subagent's transcript, or (undefined) the main thread again. */
   onViewThread: (subagent: SubagentInfo | undefined) => void;
   /** The side chat window: its prompt, answers, and Esc. */
@@ -197,6 +199,13 @@ export class App {
       this.popStash();
       if (command) handlers.onCommand(command);
       else handlers.onSubmit(trimmed, images);
+    };
+    let promptHasText = false;
+    this.editor.onChange = (text) => {
+      const hasText = text.trim().length > 0;
+      if (hasText === promptHasText) return;
+      promptHasText = hasText;
+      handlers.onPromptText?.(hasText);
     };
     this.editor.setAutocompleteProvider(new SlashCommandProvider());
 
