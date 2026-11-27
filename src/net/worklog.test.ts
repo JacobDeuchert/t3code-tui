@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { OrchestrationV2TurnItem } from "../../vendor/t3code/contracts/index.js";
-import { turnItemToWorkLogLine } from "./worklog.js";
+import { sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
 
 type ItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<OrchestrationV2TurnItem, { type: T }>;
 
@@ -212,4 +212,40 @@ test("tool calls carry group info; file edits and errors stay standalone", () =>
     item("error", { failure: { message: "boom" } }),
   );
   assert.equal(failure?.group, undefined);
+});
+
+test("send_to_user yields its text once completed, under any MCP prefix", () => {
+  const message = "## Draft\n\nStill **timing out**.";
+  const sendToUser = (fields: Record<string, unknown>) =>
+    sentMessageFromTurnItem(
+      item("dynamic_tool", { toolName: "mcp__t3-code__send_to_user", input: { message }, ...fields }),
+    );
+  // Claude: content blocks carrying the handler's JSON.
+  const output = {
+    content: [{ type: "text", text: JSON.stringify({ sentMessage: message, message: "Shown to the user." }) }],
+  };
+  assert.equal(sendToUser({ output }), message);
+  assert.equal(sendToUser({ output: { structuredContent: { sentMessage: message } } }), message);
+  assert.equal(sendToUser({ status: "running" }), "pending");
+  // Output withheld on the wire: the input is what the server echoed.
+  assert.equal(sendToUser({ outputOmitted: true }), message);
+  assert.equal(
+    sentMessageFromTurnItem(item("dynamic_tool", { toolName: "send_to_user", input: { message } })),
+    message,
+  );
+});
+
+test("failed send_to_user stays a tool line; other tools are untouched", () => {
+  const failed = item("dynamic_tool", {
+    toolName: "send_to_user",
+    input: { message: "hi" },
+    output: { isError: true, content: [{ type: "text", text: "too long" }] },
+  });
+  assert.equal(sentMessageFromTurnItem(failed), null);
+  assert.equal(
+    sentMessageFromTurnItem(item("dynamic_tool", { toolName: "send_to_user", status: "failed", input: { message: "hi" } })),
+    null,
+  );
+  assert.equal(sentMessageFromTurnItem(item("dynamic_tool", { toolName: "Grep", input: {} })), undefined);
+  assert.equal(sentMessageFromTurnItem(item("command_execution", { input: "ls" })), undefined);
 });

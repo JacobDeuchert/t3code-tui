@@ -75,7 +75,7 @@ import type {
   PromptImage,
   Session,
 } from "./types.js";
-import { turnItemToWorkLogLine } from "./worklog.js";
+import { sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
 
 const CREDENTIAL_ERROR =
   "credential expired/invalid — run: t3 auth session issue --token-only > ~/.config/t3code-tui/token";
@@ -612,6 +612,13 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         if (live) events.onReasoning(item.id, item.text);
         return;
       default: {
+        // send_to_user text reads as the agent's own words, like upstream's web UI.
+        const sent = sentMessageFromTurnItem(item);
+        if (sent === "pending") return;
+        if (sent) {
+          events.onAssistantMessage(item.id, sent, false);
+          return;
+        }
         const workLogLine = turnItemToWorkLogLine(item);
         if (workLogLine) {
           events.onActivity(
@@ -719,6 +726,12 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         if (live) events.onSideChat({ type: "reasoning", key: item.id, text: item.text });
         return;
       default: {
+        const sent = sentMessageFromTurnItem(item);
+        if (sent === "pending") return;
+        if (sent) {
+          events.onSideChat({ type: "assistant", messageId: item.id, text: sent });
+          return;
+        }
         const row = turnItemToWorkLogLine(item);
         if (row) {
           events.onSideChat({

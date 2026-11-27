@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { OrchestrationV2TurnItem } from "../../vendor/t3code/contracts/index.js";
+import { resolveT3McpToolId } from "../../vendor/t3code/shared/t3McpToolPresentation.js";
 import type { ActivityGroup } from "./types.js";
 
 export interface WorkLogLine {
@@ -263,6 +264,65 @@ function compose(
     ...(options.body && options.body.length > 0 ? { body: options.body } : {}),
     ...(options.groupable ? { group: { label, suffix, failed, running } } : {}),
   };
+}
+
+const SEND_TO_USER_MAX_LENGTH = 4_000;
+const MAX_ENVELOPE_DEPTH = 4;
+
+/**
+ * The payload of an MCP tool result, unwrapped from the envelopes providers
+ * put around it (JSON strings, content-block arrays, structuredContent).
+ * A lean take on upstream's shared/toolOutput readResult.
+ */
+function readToolResult(value: unknown, depth = 0): { data?: RecordValue; failed: boolean } {
+  if (depth > MAX_ENVELOPE_DEPTH) return { failed: false };
+  if (typeof value === "string") {
+    try {
+      return readToolResult(JSON.parse(value), depth + 1);
+    } catch {
+      return { failed: false };
+    }
+  }
+  if (Array.isArray(value)) {
+    let data: RecordValue | undefined;
+    let failed = false;
+    for (const block of value) {
+      const text = asRecord(block)?.text;
+      const result = readToolResult(asRecord(text)?.text ?? text, depth + 1);
+      data ??= result.data;
+      failed ||= result.failed;
+    }
+    return { ...(data ? { data } : {}), failed };
+  }
+  const record = asRecord(value);
+  if (!record) return { failed: false };
+  const failed = record.isError === true || record.is_error === true || record.error != null;
+  const content = record.structuredContent ?? record.content;
+  if (content !== undefined) {
+    const nested = readToolResult(content, depth + 1);
+    return { ...nested, failed: failed || nested.failed };
+  }
+  return { data: record, failed };
+}
+
+/**
+ * What a `send_to_user` call means for the transcript: `undefined` for any
+ * other item; `"pending"` while it runs (nothing to show yet); the text it
+ * showed the user once it completed; `null` when it failed, so it stays a tool line.
+ */
+export function sentMessageFromTurnItem(item: OrchestrationV2TurnItem): string | "pending" | null | undefined {
+  if (item.type !== "dynamic_tool" || resolveT3McpToolId(item.toolName) !== "send_to_user") return undefined;
+  if (RUNNING_STATUSES.has(item.status)) return "pending";
+  if (item.status !== "completed") return null;
+  const valid = (text: unknown): text is string =>
+    typeof text === "string" && text.trim() !== "" && text.length <= SEND_TO_USER_MAX_LENGTH;
+  const result = readToolResult(item.output);
+  if (result.failed) return null;
+  const sent = result.data?.sentMessage;
+  if (valid(sent)) return sent;
+  // The server echoes the input verbatim; the wire may withhold the output.
+  const input = asRecord(item.input)?.message;
+  return valid(input) ? input : null;
 }
 
 /**
