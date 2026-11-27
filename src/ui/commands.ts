@@ -15,6 +15,7 @@ export const SLASH_COMMANDS = [
   { name: "side", description: "Side chat [question]" },
   { name: "btw", description: "Alias for /side" },
   { name: "model", description: "Switch model" },
+  { name: "effort", description: "Reasoning effort [low | medium | high | …]" },
   { name: "permission", description: "Permission mode [ask | edits | auto | full]" },
   { name: "status", description: "Connection, thread and model" },
   { name: "help", description: "Keys and commands" },
@@ -23,7 +24,13 @@ export const SLASH_COMMANDS = [
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];
 
 /** Commands that take text after the name; the rest must stand alone. */
-const COMMANDS_WITH_ARG: ReadonlySet<SlashCommandName> = new Set(["snooze", "permission", "side", "btw"]);
+const COMMANDS_WITH_ARG: ReadonlySet<SlashCommandName> = new Set([
+  "snooze",
+  "permission",
+  "effort",
+  "side",
+  "btw",
+]);
 
 export interface SlashCommandInvocation {
   name: SlashCommandName;

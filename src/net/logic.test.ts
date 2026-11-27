@@ -9,7 +9,7 @@ import {
   listSubagents,
   latestThreadForProject,
   modelChangeBlockReason,
-  nextEffort,
+  matchEffort,
   pendingRequest,
   promptCacheExpiry,
   resolveEffort,
@@ -237,7 +237,8 @@ test("resolveEffort: override, then stated, then default; skips prompt-injected 
   assert.equal(resolveEffort(config, stated, "high")?.value, "high");
   assert.equal(resolveEffort(config, stated, "bogus")?.value, "low");
   assert.equal(resolveEffort(config, { instanceId: "claude", model: "plain" }, "high"), undefined);
-  assert.equal(nextEffort(resolveEffort(config, opus, undefined)!), "low");
+  assert.equal(matchEffort(resolveEffort(config, opus, undefined)!, " LOW "), "low");
+  assert.equal(matchEffort(resolveEffort(config, opus, undefined)!, "max"), undefined);
 });
 
 test("resolveEffort reads OpenCode's variant select as effort", () => {

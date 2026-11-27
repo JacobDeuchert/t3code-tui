@@ -21,6 +21,7 @@ import type {
   SubagentInfo,
   ThreadState,
 } from "../net/types.js";
+import { matchEffort } from "../net/logic.js";
 import { connect, settleThread } from "../net/session.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
@@ -44,9 +45,10 @@ commands: /resume switch to another thread in this folder · /new start a new th
           /new-settle settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
           /permission [ask|edits|auto|full] set the permission mode
+          /effort [level] set the reasoning effort (picker without a level)
           /side <question> (or /btw) ask in a side chat window · /side reopens it
 
-keys: Enter send · Esc interrupt turn · Ctrl+X cycle effort · Ctrl+C clear prompt
+keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt
       Ctrl+S stash the prompt (it returns after the next prompt or command)
       approvals/questions: 1-9 or ↑↓ Enter to answer · Esc deny
       secrets: type or paste, Enter save · Esc decline (values never enter the thread)
@@ -254,7 +256,6 @@ export async function main(): Promise<void> {
       session?.sendPrompt(text, images);
     },
     onInterrupt: () => session?.interrupt(),
-    onCycleEffort: () => session?.cycleEffort(),
     onCommand: ({ name, arg }) => {
       if (name === "status") {
         showStatus();
@@ -380,6 +381,29 @@ export async function main(): Promise<void> {
           };
           if (arg !== undefined) apply(arg);
           else void app.pickPermission(current.permissionMode()).then((mode) => mode && apply(mode));
+          return;
+        }
+        case "effort": {
+          const effort = current.effort();
+          if (!effort) {
+            app.addNote("this model has no effort setting");
+            return;
+          }
+          const apply = (value: string) => {
+            if (value === effort.value) {
+              app.addNote(`effort is already ${value}`);
+              return;
+            }
+            current.setEffort(value);
+            app.addNote(`effort: ${value} from your next prompt on`);
+          };
+          if (arg === undefined) {
+            void app.pickEffort(effort).then((value) => value && apply(value));
+            return;
+          }
+          const value = matchEffort(effort, arg);
+          if (value) apply(value);
+          else app.addNote(`unknown effort "${arg}" — try ${effort.choices.join(", ")}`);
           return;
         }
         case "model": {

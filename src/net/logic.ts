@@ -397,13 +397,23 @@ export function resolveEffort(
     choices.find((choice) => choice.isDefault === true)?.id ??
     choices[0]!.id;
   const label = choices.find((choice) => choice.id === value)?.label ?? value;
-  return { optionId: descriptor.id, value, label, choices: choices.map((choice) => choice.id), stated };
+  return {
+    optionId: descriptor.id,
+    value,
+    label,
+    choices: choices.map((choice) => choice.id),
+    choiceLabels: choices.map((choice) => choice.label ?? choice.id),
+    stated,
+  };
 }
 
-/** Next choice after `current`, wrapping around. */
-export function nextEffort(effort: EffortState): string {
-  const index = effort.choices.indexOf(effort.value);
-  return effort.choices[(index + 1) % effort.choices.length]!;
+/** The choice `input` names, by id or label, ignoring case; undefined if none. */
+export function matchEffort(effort: EffortState, input: string): string | undefined {
+  const wanted = input.trim().toLowerCase();
+  const index = effort.choices.findIndex(
+    (id, i) => id.toLowerCase() === wanted || effort.choiceLabels[i]?.toLowerCase() === wanted,
+  );
+  return index < 0 ? undefined : effort.choices[index];
 }
 
 /** `options` with `id` set to `value`, preserving the other selections and their order. */

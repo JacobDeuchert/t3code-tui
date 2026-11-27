@@ -1,6 +1,7 @@
 import { App } from "../ui/app.js";
 import { helpInfo } from "../ui/help.js";
 import type { SubagentInfo } from "../net/types.js";
+import { matchEffort } from "../net/logic.js";
 
 const REPLY = `# Demo response
 
@@ -290,6 +291,25 @@ export function runDemo(): void {
         if (arg !== undefined) sideReply(arg);
         return;
       }
+      if (name === "effort") {
+        const effort = {
+          optionId: "effort",
+          value: DEMO_EFFORTS[effortIndex]!,
+          label: DEMO_EFFORTS[effortIndex]!,
+          choices: DEMO_EFFORTS,
+          choiceLabels: DEMO_EFFORTS,
+          stated: undefined,
+        };
+        const apply = (value: string) => {
+          effortIndex = DEMO_EFFORTS.indexOf(value);
+          app.setEffort(value);
+        };
+        const value = arg === undefined ? undefined : matchEffort(effort, arg);
+        if (value) apply(value);
+        else if (arg !== undefined) app.addNote(`unknown effort "${arg}" — try ${DEMO_EFFORTS.join(", ")}`);
+        else void app.pickEffort(effort).then((picked) => picked && apply(picked));
+        return;
+      }
       if (name === "help") {
         app.showWelcome(helpInfo());
         return;
@@ -302,10 +322,6 @@ export function runDemo(): void {
         return;
       }
       app.addNote(`/${name} needs a server — not available in demo mode`);
-    },
-    onCycleEffort: () => {
-      effortIndex = (effortIndex + 1) % DEMO_EFFORTS.length;
-      app.setEffort(DEMO_EFFORTS[effortIndex]!);
     },
     onQuit: () => {
       stopStreaming();

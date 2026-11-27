@@ -208,6 +208,8 @@ export interface EffortState {
   label: string;
   /** Selectable values, in the server's order. */
   choices: readonly string[];
+  /** Display label per entry of `choices`, same order. */
+  choiceLabels: readonly string[];
   /** Value already stored on the thread/selection, if any. */
   stated: string | undefined;
 }
@@ -321,8 +323,10 @@ export interface Session {
    * first: an unavailable or needs-new-thread favorite is refused with a note.
    */
   setModel: (favorite: Favorite) => void;
-  /** Advance the reasoning effort for the next prompt (wraps around). */
-  cycleEffort: () => void;
+  /** Reasoning effort for the next prompt; undefined when the model has none (or config isn't loaded). */
+  effort: () => EffortState | undefined;
+  /** Use effort `value` (one of `effort().choices`) from the next prompt on. */
+  setEffort: (value: string) => void;
   /** Permission mode the next prompt runs under; undefined until the server config is loaded. */
   permissionMode: () => PermissionMode | undefined;
   /** Change the permission mode: on the thread right away, or for the draft's launch. */

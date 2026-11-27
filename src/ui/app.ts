@@ -19,6 +19,7 @@ import { ThinkingLine } from "./thinking.js";
 import type {
   ActivityGroup,
   ApprovalDecision,
+  EffortState,
   ModelCandidate,
   PendingRequest,
   PermissionMode,
@@ -55,7 +56,6 @@ export interface AppHandlers {
   /** `images` are those whose `[Image #n]` marker is still in the text, in order. */
   onSubmit: (text: string, images: PromptImage[]) => void;
   onInterrupt: () => void;
-  onCycleEffort: () => void;
   /** A submitted prompt that was exactly a known slash command. */
   onCommand: (command: SlashCommandInvocation) => void;
   onQuit: () => void;
@@ -223,7 +223,7 @@ export class App {
   }
 
   /**
-   * Register a global key. Checked after the built-in Esc/Ctrl+C/Ctrl+D/Ctrl+X keys
+   * Register a global key. Checked after the built-in Esc/Ctrl+C/Ctrl+D keys
    * and before the editor sees the input, so bind modifier chords only —
    * printable keys belong to the prompt.
    */
@@ -602,6 +602,17 @@ export class App {
       })),
     );
     return PERMISSION_OPTIONS.find((option) => option.mode === value)?.mode;
+  }
+
+  /** `/effort` picker over the model's choices, the current one marked; resolves undefined on cancel. */
+  pickEffort(effort: EffortState): Promise<string | undefined> {
+    return this.pick(
+      "Reasoning effort",
+      effort.choices.map((id, i) => ({
+        value: id,
+        label: (id === effort.value ? "● " : "  ") + (effort.choiceLabels[i] ?? id),
+      })),
+    );
   }
 
   /** `/snooze` picker over upstream's default presets; resolves undefined on cancel. */
@@ -1026,10 +1037,6 @@ export class App {
     }
     if (matchesKey(data, "ctrl+s") && this.input === this.editor) {
       this.toggleStash();
-      return { consume: true };
-    }
-    if (matchesKey(data, "ctrl+x")) {
-      this.handlers.onCycleEffort();
       return { consume: true };
     }
     // Ctrl+D on an empty prompt = EOF-style quit, like shells.

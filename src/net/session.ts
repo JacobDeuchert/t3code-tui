@@ -48,7 +48,6 @@ import {
   findThreadById,
   modelChangeBlockReason,
   modelLabel,
-  nextEffort,
   normalizeWorkspacePath,
   pendingRequest,
   promptCacheExpiry,
@@ -1320,15 +1319,9 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
       emitModel();
     },
-    cycleEffort: () => {
-      const selection = currentSelection();
-      const effort = currentEffort(selection);
-      if (!config || !selection) return;
-      if (!effort) {
-        events.onNote(`${modelLabel(config, selection.instanceId, selection.model)} has no effort setting`);
-        return;
-      }
-      effortOverride = nextEffort(effort);
+    effort: () => currentEffort(currentSelection()),
+    setEffort: (value) => {
+      effortOverride = value;
       emitModel();
     },
     permissionMode: () => {
