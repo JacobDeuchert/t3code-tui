@@ -44,6 +44,7 @@ import { type SideChatHandlers, SideChatPanel } from "./sidechat.js";
 
 export type SessionState =
   | "connecting"
+  | "waiting"
   | "ready"
   | "running"
   | "blocked"
@@ -82,6 +83,8 @@ export interface AppHandlers {
 
 const STATE_LABEL: Record<SessionState, string> = {
   connecting: dim("connecting…"),
+  // Rendered with the server URL and countdown in renderStatus.
+  waiting: colors.warn("waiting for t3 serve…"),
   ready: colors.user("ready"),
   running: colors.accent("running…"),
   blocked: bold(colors.warn("blocked — waiting for input/approval")),
@@ -143,6 +146,8 @@ export class App {
   /** Set while the turn has ended but awaited background work holds the thread. */
   private waitingOn: string | undefined;
   private runningTimer: NodeJS.Timeout | undefined;
+  /** While the server was never reached: where we wait and when the next attempt runs. */
+  private serverWait: { url: string; retryAt: number; timer: NodeJS.Timeout } | undefined;
   private backgroundWork: string | undefined;
   /** Spinner above the input while a turn runs; replaces the status-line state. */
   private spinner: Loader | undefined;
@@ -218,6 +223,7 @@ export class App {
   }
 
   stop(): void {
+    this.clearServerWait();
     if (this.runningTimer) {
       clearInterval(this.runningTimer);
       this.runningTimer = undefined;
@@ -339,8 +345,23 @@ export class App {
     this.renderStatus();
   }
 
+  /** Show that `url` is unreachable and the next attempt runs at `retryAt` (epoch ms). */
+  waitForServer(url: string, retryAt: number): void {
+    this.setState("waiting");
+    const timer = this.serverWait?.timer ?? setInterval(() => this.renderStatus(), 1000);
+    this.serverWait = { url, retryAt, timer };
+    this.renderStatus();
+  }
+
+  private clearServerWait(): void {
+    if (!this.serverWait) return;
+    clearInterval(this.serverWait.timer);
+    this.serverWait = undefined;
+  }
+
   setState(state: SessionState, runningSince?: string, waitingOn?: string): void {
     this.state = state;
+    if (state !== "waiting") this.clearServerWait();
     if (state === "running") {
       const parsed = runningSince ? Date.parse(runningSince) : NaN;
       // The turn-vs-wait clocks measure different things; never carry one into the other.
@@ -775,6 +796,13 @@ export class App {
               dim(
                 `(${elapsed ? elapsed + " · " : ""}${this.subagents.getViewing() === undefined ? "esc to interrupt" : "main thread"})`,
               ),
+      );
+    } else if (this.state === "waiting" && this.serverWait) {
+      const seconds = Math.max(0, Math.ceil((this.serverWait.retryAt - Date.now()) / 1000));
+      parts.push(
+        colors.warn(`waiting for t3 serve at ${this.serverWait.url}…`) +
+          " " +
+          dim(seconds > 0 ? `(retry in ${seconds}s)` : "(retrying)"),
       );
     } else if (this.state !== "ready") {
       parts.push(STATE_LABEL[this.state]);

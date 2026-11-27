@@ -154,6 +154,11 @@ export interface NetEvents {
   onSubagents: (subagents: readonly SubagentInfo[]) => void;
   /** Non-fatal informational note for the transcript. */
   onNote: (text: string) => void;
+  /**
+   * The server has not been reached yet and the next attempt runs at
+   * `retryAt` (epoch ms). Repeats until the first connection succeeds.
+   */
+  onWaitingForServer?: (retryAt: number) => void;
   /** Fatal or user-actionable error. */
   onError: (text: string) => void;
   /** Something happened in the open side chat (`Session.startSideChat`). */

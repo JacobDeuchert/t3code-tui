@@ -123,7 +123,25 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
-function isUnreachable(error: unknown): boolean {
+/** Retry interval while the server has never been reached (startup). */
+export const STARTUP_RETRY_MS = 3_000;
+
+/** Resolves after `ms`, or early when `signal` aborts. */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+export function isUnreachable(error: unknown): boolean {
   const text = errorMessage(error).toLowerCase();
   return (
     text.includes("econnrefused") ||
@@ -1011,6 +1029,14 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       } catch (error) {
         if (closed) break;
         const message = errorMessage(error);
+        // Restored panes start at boot, often before `t3 serve` listens:
+        // wait for it instead of exiting.
+        if (!everConnected && !message.includes(CREDENTIAL_ERROR) && isUnreachable(error)) {
+          events.onWaitingForServer?.(Date.now() + STARTUP_RETRY_MS);
+          currentAbort = new AbortController();
+          await abortableDelay(STARTUP_RETRY_MS, currentAbort.signal);
+          continue;
+        }
         if (!everConnected) {
           const actionable = message.includes(CREDENTIAL_ERROR)
             ? CREDENTIAL_ERROR
@@ -1024,17 +1050,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         lastStateKey = undefined;
         events.onState("disconnected");
         currentAbort = new AbortController();
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, delay);
-          currentAbort?.signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer);
-              resolve();
-            },
-            { once: true },
-          );
-        });
+        await abortableDelay(delay, currentAbort.signal);
         delay = Math.min(delay * 2, 10_000);
         continue;
       }

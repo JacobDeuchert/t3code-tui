@@ -189,7 +189,9 @@ export async function main(): Promise<void> {
   // reopen it (`t3t -r <id>`) when herdr restores the pane after a restart.
   const reportToHerdr = (state: HerdrAgentState = herdrState) => {
     herdrState = state;
-    const threadId = session?.currentThread()?.id;
+    // Before the first connection only `-r <id>` names the thread; report it
+    // anyway so herdr knows the pane even while the server is still down.
+    const threadId = session ? session.currentThread()?.id : resumeThreadId;
     // A report without resume_argv preserves the previous one in herdr.
     // Release it first when /new returns this pane to a draft. HerdrClient
     // serializes release and report, including rapid thread switches.
@@ -430,6 +432,7 @@ export async function main(): Promise<void> {
 
   app.start();
   app.setState("connecting");
+  if (resumeThreadId !== undefined) reportToHerdr("unknown");
   // The agent may switch branches during a turn; re-check whenever the state changes.
   const refreshBranch = () => void gitBranch(process.cwd()).then((b) => app.setBranch(b));
   refreshBranch();
@@ -530,6 +533,7 @@ export async function main(): Promise<void> {
         },
         onPendingRequest: (request) => app.setPendingRequest(request),
         onNote: (text) => app.addNote(text),
+        onWaitingForServer: (retryAt) => app.waitForServer(serverUrl, retryAt),
         onSideChat: (event) => app.sideChatEvent(event),
         onError: (text) => {
           app.setState("error");
@@ -545,6 +549,8 @@ export async function main(): Promise<void> {
   } catch (err) {
     app.stop();
     console.error(String(err instanceof Error ? err.message : err));
+    // The early `-r` report must not outlive a thread that failed to open.
+    await Promise.race([herdr.releaseAgent(), new Promise((resolve) => setTimeout(resolve, 1000))]);
     process.exit(1);
   }
 }
