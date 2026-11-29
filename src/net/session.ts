@@ -55,6 +55,7 @@ import {
   resolveModel,
   runtimeModeFor,
   threadActivityMs,
+  sideChatsOf,
   threadsForProject,
   threadSupportsProviderHandoff,
   truncateThreadTitle,
@@ -1539,9 +1540,15 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         }
       });
     },
-    reopenSideChat: () => {
-      const target = lastSideId;
+    listSideChats: () => {
+      if (threadId === undefined || !config) return [];
+      const serverConfig = config;
+      return sideChatsOf(shellSnapshot?.threads ?? [], threadId).map((thread) => toCandidate(thread, serverConfig));
+    },
+    reopenSideChat: (id) => {
+      const target = id === undefined ? lastSideId : ThreadId.make(id);
       if (target === undefined) return false;
+      lastSideId = target;
       stopSide();
       sideId = target;
       activeSubscribeSide?.(target);

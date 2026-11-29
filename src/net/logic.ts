@@ -311,6 +311,24 @@ export function threadsForProject<T extends LatestThreadInput>(
     .map(({ thread }) => thread);
 }
 
+/** Side chats of `parentId` (not archived/deleted), most recently active first. */
+export function sideChatsOf<T extends LatestThreadInput & Pick<OrchestrationV2ThreadShell, "lineage">>(
+  threads: readonly T[],
+  parentId: string,
+): T[] {
+  return threads
+    .filter(
+      (thread) =>
+        thread.lineage.sideChat === true &&
+        thread.lineage.parentThreadId === parentId &&
+        thread.archivedAt === null &&
+        thread.deletedAt === null,
+    )
+    .map((thread) => ({ thread, ms: threadActivityMs(thread) }))
+    .sort((a, b) => b.ms - a.ms || (a.thread.id < b.thread.id ? 1 : a.thread.id > b.thread.id ? -1 : 0))
+    .map(({ thread }) => thread);
+}
+
 export function latestThreadForProject<T extends LatestThreadInput>(
   threads: readonly T[],
   projectId: string,

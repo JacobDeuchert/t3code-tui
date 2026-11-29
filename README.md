@@ -48,7 +48,7 @@ floating over the bottom of the screen while the main thread keeps working above
 its own prompt for follow-ups; `PgUp`/`PgDn` scroll it, `Esc` interrupts its turn (or closes the
 window when idle), `Ctrl+C` clears its prompt (or closes it). The side chat's approvals and
 questions are answered in the window. Closing leaves the side chat on the server; `/side` alone reopens the
-last one. Needs a server with side chat support and a thread with at least one message.
+last one, `/side-resume` picks from all of the thread's side chats. Needs a server with side chat support and a thread with at least one message.
 
 ## Images
 

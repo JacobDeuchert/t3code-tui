@@ -14,6 +14,7 @@ export const SLASH_COMMANDS = [
   { name: "agents", description: "View a subagent" },
   { name: "side", description: "Side chat [question]" },
   { name: "btw", description: "Alias for /side" },
+  { name: "side-resume", description: "Reopen one of this thread's side chats" },
   { name: "model", description: "Switch model" },
   { name: "effort", description: "Reasoning effort [low | medium | high | …]" },
   { name: "permission", description: "Permission mode [ask | edits | auto | full]" },

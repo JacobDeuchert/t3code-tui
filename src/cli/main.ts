@@ -309,6 +309,25 @@ export async function main(): Promise<void> {
           current.startSideChat(arg);
           return;
         }
+        case "side-resume": {
+          const unavailable = current.sideChatUnavailable();
+          if (unavailable) {
+            app.addNote(`no side chat: ${unavailable}`);
+            return;
+          }
+          const candidates = current.listSideChats();
+          if (candidates.length === 0) {
+            app.addNote("no side chats yet — ask one with /side <question>");
+            return;
+          }
+          void app.pickSideChat(candidates).then((id) => {
+            if (!id) return;
+            // A fresh window: the open one shows another side chat's transcript.
+            app.closeSideChat();
+            if (current.reopenSideChat(id)) app.openSideChat();
+          });
+          return;
+        }
         case "copy-id": {
           const thread = current.currentThread();
           if (!thread) {

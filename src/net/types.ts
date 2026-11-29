@@ -364,8 +364,10 @@ export interface Session {
    * context, asked `text`. Its events arrive via `onSideChat`.
    */
   startSideChat: (text: string, images?: readonly PromptImage[]) => void;
-  /** Subscribe to the last side chat of this thread again; false when there is none. */
-  reopenSideChat: () => boolean;
+  /** The attached thread's side chats, most recently active first (`/side-resume`). */
+  listSideChats: () => ThreadCandidate[];
+  /** Subscribe to side chat `id` (default: the last one) again; false when there is none. */
+  reopenSideChat: (id?: string) => boolean;
   /** Send a follow-up to the open side chat. */
   sendSidePrompt: (text: string, images?: readonly PromptImage[]) => void;
   /** Interrupt the side chat's running turn. */

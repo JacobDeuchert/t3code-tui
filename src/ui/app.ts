@@ -492,6 +492,11 @@ export class App {
     return this.pick("Resume a thread", threadItems(candidates));
   }
 
+  /** `/side-resume` picker over the thread's side chats; resolves the chosen id. */
+  pickSideChat(candidates: readonly ThreadCandidate[]): Promise<string | undefined> {
+    return this.pick("Reopen a side chat", threadItems(candidates));
+  }
+
   /** `/model` picker over the favorites; resolves undefined on cancel. */
   async pickModel(candidates: readonly ModelCandidate[]): Promise<ModelCandidate | undefined> {
     const index = await this.pick("Switch model", modelItems(candidates));

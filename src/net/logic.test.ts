@@ -15,6 +15,7 @@ import {
   resolveEffort,
   resolveModel,
   runtimeModeFor,
+  sideChatsOf,
   threadsForProject,
   threadSupportsProviderHandoff,
   truncateThreadTitle,
@@ -631,4 +632,27 @@ test("pendingRequest covers secret cards, questions and link requests", () => {
     projection([base("l1", 1, { type: "link_request", reason: "deploy", url: "https://vps", linkStatus: "pending" })]),
   );
   assert.equal(link?.kind, "unsupported");
+});
+
+test("sideChatsOf lists a thread's live side chats, most recent first", () => {
+  const at = (iso: string) => DateTime.makeUnsafe(iso);
+  const thread = (id: string, updated: string, lineage: object, overrides: object = {}) => ({
+    id,
+    projectId: "p1",
+    archivedAt: null,
+    deletedAt: null,
+    latestUserMessageAt: null,
+    updatedAt: at(updated),
+    lineage: { parentThreadId: "main", relationshipToParent: "fork" as const, rootThreadId: "main", ...lineage },
+    ...overrides,
+  });
+  const threads = [
+    thread("old", "2026-10-01T00:00:00.000Z", { sideChat: true }),
+    thread("new", "2026-10-03T00:00:00.000Z", { sideChat: true }),
+    thread("fork", "2026-10-04T00:00:00.000Z", {}),
+    thread("other", "2026-10-04T00:00:00.000Z", { sideChat: true, parentThreadId: "else" }),
+    thread("gone", "2026-10-05T00:00:00.000Z", { sideChat: true }, { deletedAt: at("2026-10-06T00:00:00.000Z") }),
+  ];
+  const listed = sideChatsOf(threads as never[], "main") as { id: string }[];
+  assert.deepEqual(listed.map((t) => t.id), ["new", "old"]);
 });
