@@ -10,7 +10,7 @@ import type {
 } from "../../vendor/t3code/contracts/index.js";
 import { backgroundWorkHoldsCompletion } from "../../vendor/t3code/shared/orchestrationV2PendingBackgroundWork.js";
 import { secretRequestPageUrl } from "../../vendor/t3code/contracts/secretRequest.js";
-import type { TuiOptionDescriptor, TuiServerConfig } from "./rpc.js";
+import type { TuiOptionDescriptor, TuiProviderSkills, TuiServerConfig } from "./rpc.js";
 import type {
   ApprovalRequest,
   EffortState,
@@ -20,6 +20,7 @@ import type {
   QuestionRequest,
   SecretInput,
   SecretRequest,
+  SkillInfo,
   SubagentInfo,
   SubagentStatus,
   ThreadState,
@@ -822,4 +823,34 @@ export function listSubagents(
     });
   }
   return rows.sort((a, b) => a.order - b.order).map(({ order: _order, ...row }) => row);
+}
+
+/**
+ * The skills a user can invoke with `instanceId` in `cwd`, from a
+ * `server.refreshProviders` reply: the workspace snapshot's when the server
+ * has one, else the machine-wide list. Disabled and agent-only skills are
+ * left out, and a name shows once. `pending` while the workspace scan runs.
+ */
+export function skillsForWorkspace(
+  providers: readonly TuiProviderSkills[],
+  instanceId: string,
+  cwd: string,
+): { skills: SkillInfo[]; pending: boolean } {
+  const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+  if (!provider) return { skills: [], pending: false };
+  const snapshots = provider.workspaceSnapshots ?? [];
+  const snapshot =
+    snapshots.find((candidate) => normalizeWorkspacePath(candidate.cwd) === cwd) ??
+    (snapshots.length === 1 ? snapshots[0] : undefined);
+  const source = snapshot?.skills ?? provider.skills ?? [];
+  const seen = new Set<string>();
+  const skills: SkillInfo[] = [];
+  for (const skill of source) {
+    const key = skill.name.trim().toLowerCase();
+    if (!skill.enabled || skill.userInvocable === false || seen.has(key)) continue;
+    seen.add(key);
+    const description = (skill.shortDescription ?? skill.description)?.replace(/\s+/g, " ").trim();
+    skills.push(description ? { name: skill.name, description } : { name: skill.name });
+  }
+  return { skills, pending: !snapshot || snapshot.slashCommandsPending === true };
 }

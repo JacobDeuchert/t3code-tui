@@ -56,6 +56,7 @@ import {
   runtimeModeFor,
   threadActivityMs,
   sideChatsOf,
+  skillsForWorkspace,
   threadsForProject,
   threadSupportsProviderHandoff,
   truncateThreadTitle,
@@ -88,7 +89,21 @@ interface Commands {
   createProject: (input: CreateProjectInput) => Promise<unknown>;
   persistAttachments: (input: PersistAttachmentsInput) => Promise<PersistAttachmentsResult>;
   answerSecret: (input: SecretRequestAnswerInput) => Promise<void>;
+  refreshProviders: (input: RefreshProvidersInput) => Promise<RefreshProvidersResult>;
 }
+
+type RefreshProvidersInput = Parameters<
+  RpcClient.FromGroup<typeof TuiRpcGroup>["server.refreshProviders"]
+>[0];
+type RefreshProvidersResult = Effect.Success<
+  ReturnType<RpcClient.FromGroup<typeof TuiRpcGroup>["server.refreshProviders"]>
+>;
+
+/** How long a loaded skill list counts as current (upstream PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS). */
+const SKILLS_TTL_MS = 5 * 60_000;
+/** A workspace whose scan is still running is asked again this often, a few times. */
+const SKILLS_PENDING_RETRY_MS = 3_000;
+const SKILLS_PENDING_ATTEMPTS = 3;
 
 type LaunchThreadInput = Parameters<
   RpcClient.FromGroup<typeof TuiRpcGroup>["orchestration.launchThread"]
@@ -289,6 +304,13 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let lastSideRequestKey = "";
   let lastSubagentsKey = "[]";
   const ownMessageIds = new Set<string>();
+  /** Provider + workspace the skill list belongs to, and its loading state. */
+  let skillsKey: string | undefined;
+  let skillsLoadedAt = 0;
+  let skillsAttempts = 0;
+  let skillsInFlight: string | undefined;
+  let skillsTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSkillsJson: string | undefined;
   const renderedUserMessages = new Set<string>();
   const shellListeners = new Set<() => void>();
   let commandTail = Promise.resolve();
@@ -342,9 +364,68 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   const currentEffort = (selection: SelectionInput | undefined) =>
     config && selection ? resolveEffort(config, selection, effortOverride) : undefined;
 
+  /** Where the thread's agent runs: its worktree, else the project root. */
+  const skillsCwd = (): string | undefined => {
+    const worktree = shellThread()?.worktreePath;
+    if (worktree) return normalizeWorkspacePath(worktree);
+    return project ? normalizeWorkspacePath(project.workspaceRoot) : undefined;
+  };
+
+  /**
+   * Load the skills of the current provider in the thread's workspace when
+   * either changed or the list went stale. The server scans a workspace on
+   * first ask, so a pending reply is asked again shortly.
+   */
+  const syncSkills = () => {
+    const commands = activeCommands;
+    const selection = currentSelection();
+    const cwd = skillsCwd();
+    if (!events.onSkills || closed || !commands || !selection || !cwd) return;
+    const { instanceId } = selection;
+    const key = `${instanceId}\u001f${cwd}`;
+    if (key === skillsKey) {
+      const current = Date.now() - skillsLoadedAt < SKILLS_TTL_MS;
+      if (skillsInFlight === key || skillsTimer !== undefined || current) return;
+    } else {
+      skillsKey = key;
+      skillsAttempts = 0;
+      skillsLoadedAt = 0;
+      if (skillsTimer !== undefined) clearTimeout(skillsTimer);
+      skillsTimer = undefined;
+    }
+    skillsInFlight = key;
+    commands
+      .refreshProviders({ instanceId, cwd, workspaceSnapshotsOnDemand: true })
+      .then((reply) => {
+        if (skillsKey !== key || closed) return;
+        const { skills, pending } = skillsForWorkspace(reply.providers, instanceId, cwd);
+        const json = JSON.stringify(skills);
+        if (json !== lastSkillsJson) {
+          lastSkillsJson = json;
+          events.onSkills?.(skills);
+        }
+        skillsLoadedAt = Date.now();
+        if (pending && ++skillsAttempts < SKILLS_PENDING_ATTEMPTS) {
+          skillsTimer = setTimeout(() => {
+            skillsTimer = undefined;
+            skillsLoadedAt = 0;
+            syncSkills();
+          }, SKILLS_PENDING_RETRY_MS);
+        }
+      })
+      // Older servers or a failed scan: completion just offers no skills; try again later.
+      .catch(() => {
+        if (skillsKey === key) skillsLoadedAt = Date.now();
+      })
+      .finally(() => {
+        if (skillsInFlight === key) skillsInFlight = undefined;
+      });
+  };
+
   const emitModel = () => {
     const stored = shellThread()?.modelSelection;
     if (modelOverride && stored && sameModel(stored, modelOverride)) modelOverride = undefined;
+    syncSkills();
     const selection = currentSelection();
     if (!config || !selection) return;
     const effort = currentEffort(selection);
@@ -854,6 +935,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         persistAttachments: (input) =>
           Effect.runPromise(client["assets.persistChatAttachments"](input)),
         answerSecret: (input) => Effect.runPromise(client["secrets.answerRequest"](input)),
+        refreshProviders: (input) => Effect.runPromise(client["server.refreshProviders"](input)),
       };
       activeCommands = commands;
       activeSubscribeThread = (id) => {
@@ -1591,6 +1673,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     close: async () => {
       closed = true;
       if (visitTimer !== undefined) clearTimeout(visitTimer);
+      if (skillsTimer !== undefined) clearTimeout(skillsTimer);
       activeCommands = undefined;
       activeSubscribeThread = undefined;
       activeSubscribeView = undefined;

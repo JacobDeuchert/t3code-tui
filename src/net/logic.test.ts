@@ -656,3 +656,34 @@ test("sideChatsOf lists a thread's live side chats, most recent first", () => {
   const listed = sideChatsOf(threads as never[], "main") as { id: string }[];
   assert.deepEqual(listed.map((t) => t.id), ["new", "old"]);
 });
+
+test("skillsForWorkspace prefers the workspace snapshot and filters skills", async () => {
+  const { skillsForWorkspace } = await import("./logic.js");
+  const skill = (name: string, extra: Record<string, unknown> = {}) => ({ name, enabled: true, ...extra });
+  const providers = [
+    {
+      instanceId: "claude",
+      skills: [skill("machine")],
+      workspaceSnapshots: [
+        {
+          cwd: "/repo",
+          skills: [
+            skill("deploy", { shortDescription: "Ship  it", description: "long" }),
+            skill("Deploy"),
+            skill("off", { enabled: false }),
+            skill("agent-only", { userInvocable: false }),
+          ],
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(skillsForWorkspace(providers, "claude", "/repo"), {
+    skills: [{ name: "deploy", description: "Ship it" }],
+    pending: false,
+  });
+  assert.deepEqual(skillsForWorkspace([{ instanceId: "claude", skills: [skill("machine")] }], "claude", "/repo"), {
+    skills: [{ name: "machine" }],
+    pending: true,
+  });
+  assert.deepEqual(skillsForWorkspace(providers, "codex", "/repo"), { skills: [], pending: false });
+});

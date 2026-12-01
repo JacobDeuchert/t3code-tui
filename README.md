@@ -33,6 +33,13 @@ pnpm dev -- --demo        # UI playground, no server needed
 Keys: `Enter` send · `Esc` interrupt turn · `Ctrl+C` clear prompt · `Ctrl+C Ctrl+C` quit
 (pure detach — the agent keeps running server-side; `t3t -c` to reattach).
 
+## Skills
+
+The provider's skills for the thread's workspace come from the server (`server.refreshProviders`)
+and complete in the prompt: `/` lists them after the built-in commands, `$` lists them anywhere in
+the text. A skill is written as `$name`, like in t3code's web composer; the server turns it into the
+provider's own invocation (Claude's `/name`). Mentions of known skills are colored in the prompt.
+
 ## Subagents
 
 The thread's subagents (running ones, and those of the latest turn) are listed below the

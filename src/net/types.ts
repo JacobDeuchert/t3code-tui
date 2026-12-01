@@ -144,6 +144,11 @@ export interface NetEvents {
    * when the model has no effort setting.
    */
   onModel: (label: string, effort: EffortState | undefined) => void;
+  /**
+   * Skills the user can invoke as `$name` with the current provider in the
+   * thread's workspace. Empty until loaded and for providers without skills.
+   */
+  onSkills?: (skills: readonly SkillInfo[]) => void;
   /** The oldest request waiting on the user; undefined once none is pending. */
   onPendingRequest: (request: PendingRequest | undefined) => void;
   /**
@@ -163,6 +168,12 @@ export interface NetEvents {
   onError: (text: string) => void;
   /** Something happened in the open side chat (`Session.startSideChat`). */
   onSideChat: (event: SideChatEvent) => void;
+}
+
+/** A provider skill offered in the prompt's completion. */
+export interface SkillInfo {
+  name: string;
+  description?: string;
 }
 
 /** What the side chat window shows; the main thread's events never come through here. */

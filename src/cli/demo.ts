@@ -334,6 +334,11 @@ export function runDemo(): void {
   app.setTitle("t3code-tui demo");
   app.setModelLabel("demo / fake-model");
   app.setEffort(DEMO_EFFORTS[effortIndex]!);
+  app.setSkills([
+    { name: "deploy", description: "Ship the current branch to staging" },
+    { name: "review", description: "Review the pending changes" },
+    { name: "commit-by-convention", description: "Write a conventional commit" },
+  ]);
   app.setState("ready");
   app.showWelcome({
     title: "t3code-tui demo",

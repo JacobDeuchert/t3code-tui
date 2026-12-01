@@ -1,6 +1,5 @@
 import {
   type Component,
-  Editor,
   isKeyRelease,
   type KeyId,
   Loader,
@@ -37,7 +36,13 @@ import { QuestionPrompt } from "./question.js";
 import { SecretPrompt } from "./secret.js";
 import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
-import { parseSlashCommand, SlashCommandProvider, type SlashCommandInvocation } from "./commands.js";
+import {
+  type CompletableSkill,
+  parseSlashCommand,
+  SlashCommandProvider,
+  type SlashCommandInvocation,
+} from "./commands.js";
+import { SkillEditor } from "./skills.js";
 import { copyWithClipboardTool, osc52 } from "./clipboard.js";
 import { formatWake, type SnoozeOption, snoozePresets } from "./snooze.js";
 import { formatDuration as formatElapsed, SubagentPanel } from "./subagents.js";
@@ -127,7 +132,8 @@ function formatCountdown(ms: number): string {
 export class App {
   private tui: TuiMainScreen;
   private statusLine = new Text("");
-  private editor: Editor;
+  private editor: SkillEditor;
+  private completion = new SlashCommandProvider();
   /** What sits above the status line: the prompt editor, or a picker. */
   private input: Component;
   private modelLabel = "";
@@ -182,7 +188,7 @@ export class App {
     this.handlers = handlers;
     applyTerminalCapabilities();
     this.tui = new TuiMainScreen(new ProcessTerminal());
-    this.editor = new Editor(this.tui, editorTheme);
+    this.editor = new SkillEditor(this.tui, editorTheme);
     this.editor.onSubmit = (text) => {
       const trimmed = text.trim();
       if (trimmed.length === 0) return;
@@ -207,7 +213,7 @@ export class App {
       promptHasText = hasText;
       handlers.onPromptText?.(hasText);
     };
-    this.editor.setAutocompleteProvider(new SlashCommandProvider());
+    this.editor.setAutocompleteProvider(this.completion);
 
     this.input = this.editor;
     this.tui.addChild(this.editor);
@@ -251,6 +257,13 @@ export class App {
     if (branch === this.branch) return;
     this.branch = branch;
     this.renderStatus();
+  }
+
+  /** Skills `/` and `$` complete, and whose `$name` mentions the prompt colors. */
+  setSkills(skills: readonly CompletableSkill[]): void {
+    this.completion.setSkills(skills);
+    this.editor.setSkillNames(skills.map((skill) => skill.name));
+    this.tui.requestRender();
   }
 
   setModelLabel(label: string): void {

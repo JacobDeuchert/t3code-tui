@@ -1,6 +1,8 @@
 import {
+  type AutocompleteItem,
   type AutocompleteSuggestions,
   CombinedAutocompleteProvider,
+  fuzzyFilter,
   type SlashCommand,
 } from "@earendil-works/pi-tui";
 
@@ -48,24 +50,88 @@ export function parseSlashCommand(text: string): SlashCommandInvocation | undefi
   return COMMANDS_WITH_ARG.has(name) ? { name, arg } : undefined;
 }
 
+/** A provider skill the prompt completes as `$name`. */
+export interface CompletableSkill {
+  name: string;
+  description?: string;
+}
+
+/** A `$` mention being typed at the cursor. */
+const SKILL_PREFIX = /(?:^|\s)(\$[a-zA-Z0-9:_-]*)$/;
+
+function skillItem(skill: CompletableSkill): AutocompleteItem {
+  const value = `$${skill.name}`;
+  return skill.description
+    ? { value, label: value, description: skill.description }
+    : { value, label: value };
+}
+
+function commandItem(command: SlashCommand): AutocompleteItem {
+  return command.description
+    ? { value: command.name, label: command.name, description: command.description }
+    : { value: command.name, label: command.name };
+}
+
 /**
- * Slash-command completion only: pi-tui's combined provider would also offer
- * `@` and Tab file-path completion, which t3code prompts don't use.
+ * Slash commands and provider skills: `/` at the start lists both, `$`
+ * anywhere lists the skills. A skill completes to `$name`, which the server
+ * turns into the provider's own invocation (as upstream's web composer does).
+ * pi-tui's combined provider would also offer `@` and Tab file-path
+ * completion, which t3code prompts don't use.
  */
 export class SlashCommandProvider extends CombinedAutocompleteProvider {
+  readonly triggerCharacters = ["$"];
+  private skills: readonly CompletableSkill[] = [];
+
   constructor() {
     super([...SLASH_COMMANDS], process.cwd(), null);
+  }
+
+  setSkills(skills: readonly CompletableSkill[]): void {
+    this.skills = skills;
   }
 
   override async getSuggestions(
     lines: string[],
     cursorLine: number,
     cursorCol: number,
-    options: { signal: AbortSignal; force?: boolean },
+    _options: { signal: AbortSignal; force?: boolean },
   ): Promise<AutocompleteSuggestions | null> {
     const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
+    const skillPrefix = SKILL_PREFIX.exec(before)?.[1];
+    if (skillPrefix !== undefined) {
+      const query = skillPrefix.slice(1);
+      const items = fuzzyFilter([...this.skills], query, (skill) => skill.name).map(skillItem);
+      return items.length > 0 ? { items, prefix: skillPrefix } : null;
+    }
     if (cursorLine !== 0 || !before.startsWith("/") || before.includes(" ")) return null;
-    return super.getSuggestions(lines, cursorLine, cursorCol, { signal: options.signal });
+    const entries = [
+      ...SLASH_COMMANDS.map((command) => ({ key: command.name, item: commandItem(command) })),
+      ...this.skills.map((skill) => ({ key: skill.name, item: skillItem(skill) })),
+    ];
+    const items = fuzzyFilter(entries, before.slice(1), (entry) => entry.key).map(
+      (entry) => entry.item,
+    );
+    return items.length > 0 ? { items, prefix: before } : null;
+  }
+
+  override applyCompletion(
+    lines: string[],
+    cursorLine: number,
+    cursorCol: number,
+    item: AutocompleteItem,
+    prefix: string,
+  ): { lines: string[]; cursorLine: number; cursorCol: number } {
+    if (!item.value.startsWith("$")) {
+      return super.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
+    }
+    const line = lines[cursorLine] ?? "";
+    const before = line.slice(0, cursorCol - prefix.length);
+    // One space after the mention, without doubling one already there.
+    const after = line.slice(cursorCol).replace(/^ /, "");
+    const next = [...lines];
+    next[cursorLine] = `${before}${item.value} ${after}`;
+    return { lines: next, cursorLine, cursorCol: before.length + item.value.length + 1 };
   }
 
   override shouldTriggerFileCompletion(): boolean {

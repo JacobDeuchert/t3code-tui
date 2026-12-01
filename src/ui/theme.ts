@@ -8,6 +8,9 @@ export const italic = wrap("3", "23");
 export const underline = wrap("4", "24");
 export const fg = (color: number) => wrap(`38;5;${color}`, "39");
 
+/** Skill mentions (`$name`) in the prompt; an open sequence, closed with `\x1b[39m`. */
+export const SKILL_COLOR = "\x1b[38;5;176m";
+
 export const colors = {
   accent: fg(75),
   user: fg(114),
@@ -15,6 +18,7 @@ export const colors = {
   error: fg(203),
   warn: fg(179),
   muted: fg(242),
+  skill: fg(176),
   diffAdd: fg(114),
   diffDel: fg(203),
 };

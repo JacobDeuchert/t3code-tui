@@ -594,6 +594,7 @@ export async function main(): Promise<void> {
           app.setModelLabel(label);
           app.setEffort(effort?.value ?? null);
         },
+        onSkills: (skills) => app.setSkills(skills),
         onPendingRequest: (request) => app.setPendingRequest(request),
         onNote: (text) => app.addNote(text),
         onWaitingForServer: (retryAt) => app.waitForServer(serverUrl, retryAt),

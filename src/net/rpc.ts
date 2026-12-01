@@ -70,6 +70,33 @@ export const TuiProvider = Schema.Struct({
   requiresNewThreadForModelChange: Schema.optionalKey(Schema.Boolean),
 });
 
+/** Loose subset of upstream's ServerProviderSkill. */
+export const TuiProviderSkill = Schema.Struct({
+  name: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  shortDescription: Schema.optionalKey(Schema.String),
+  enabled: Schema.Boolean,
+  /** Claude `user-invocable: false`: only agents invoke it, so composers hide it. */
+  userInvocable: Schema.optionalKey(Schema.Boolean),
+});
+export type TuiProviderSkill = typeof TuiProviderSkill.Type;
+
+/** A provider's skills, machine-wide and per scanned workspace (`server.refreshProviders`). */
+export const TuiProviderSkills = Schema.Struct({
+  instanceId: Schema.String,
+  skills: Schema.optionalKey(ForwardCompatibleArray(TuiProviderSkill)),
+  workspaceSnapshots: Schema.optionalKey(
+    ForwardCompatibleArray(
+      Schema.Struct({
+        cwd: Schema.String,
+        skills: ForwardCompatibleArray(TuiProviderSkill),
+        slashCommandsPending: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  ),
+});
+export type TuiProviderSkills = typeof TuiProviderSkills.Type;
+
 export const TuiServerConfig = Schema.Struct({
   environment: Schema.optionalKey(
     Schema.Struct({
@@ -128,6 +155,16 @@ export const TuiRpcGroup = RpcGroup.make(
   Rpc.make("secrets.answerRequest", {
     payload: SecretRequestAnswerInput,
     error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make("server.refreshProviders", {
+    payload: Schema.Struct({
+      instanceId: Schema.String,
+      cwd: Schema.String,
+      /** Reply with only the requested instance's cwd snapshot, not every scanned workspace. */
+      workspaceSnapshotsOnDemand: Schema.Boolean,
+    }),
+    success: Schema.Struct({ providers: ForwardCompatibleArray(TuiProviderSkills) }),
+    error: Schema.Union([EnvironmentAuthorizationError, LooseServerConfigError]),
   }),
   Rpc.make("server.getConfig", {
     payload: Schema.Struct({}),
