@@ -901,7 +901,6 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         projectId,
         archived: false,
       });
-      events.onNote(`unarchived project ${current.title}`);
     } catch (error) {
       events.onNote(`could not unarchive project: ${error instanceof Error ? error.message : String(error)}`);
     }
