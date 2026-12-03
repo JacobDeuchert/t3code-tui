@@ -890,6 +890,23 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     emitSideState();
   };
 
+  /** Starting a thread in an archived project brings the project back, like re-adding its folder. */
+  async function unarchiveProject(commands: Commands, projectId: ProjectId): Promise<void> {
+    const current = shellSnapshot?.projects.find((item) => item.id === projectId);
+    if (current?.archivedAt == null) return;
+    try {
+      await commands.createProject({
+        type: "project.update",
+        commandId: CommandId.make(randomUUID()),
+        projectId,
+        archived: false,
+      });
+      events.onNote(`unarchived project ${current.title}`);
+    } catch (error) {
+      events.onNote(`could not unarchive project: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async function ensureProject(commands: Commands): Promise<OrchestrationProjectShell> {
     const existing = shellSnapshot
       ? findProjectForWorkspace(shellSnapshot.projects, cwdCandidates)
@@ -1263,6 +1280,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
               effortOverride !== undefined && effort
                 ? withOption(draft?.options, effort.optionId, effort.value)
                 : draft?.options;
+            await unarchiveProject(commands, project.id);
             const id = ThreadId.make(randomUUID());
             await commands.launchThread({
               commandId: CommandId.make(randomUUID()),
