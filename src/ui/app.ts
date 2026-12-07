@@ -15,10 +15,12 @@ import { bold, colors, dim, editorTheme, formatActivity, markdownTheme } from ".
 import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
 import { ThinkingLine } from "./thinking.js";
+import { formatGoalLine } from "./goal.js";
 import type {
   ActivityGroup,
   ApprovalDecision,
   EffortState,
+  GoalInfo,
   ModelCandidate,
   PendingRequest,
   PermissionMode,
@@ -157,6 +159,8 @@ export class App {
   /** While the server was never reached: where we wait and when the next attempt runs. */
   private serverWait: { url: string; retryAt: number; timer: NodeJS.Timeout } | undefined;
   private backgroundWork: string | undefined;
+  private goal: GoalInfo | undefined;
+  private goalLine = new Text("");
   /** Spinner above the input while a turn runs; replaces the status-line state. */
   private spinner: Loader | undefined;
   /** Latest reasoning above the spinner; mounted only while a turn runs and it has text. */
@@ -351,6 +355,15 @@ export class App {
   }
 
   /** Work the thread left running ("1 subagent, 2 shells"); undefined hides it. */
+  /** The thread's `/goal`, shown above the prompt; `supported` offers `/goal` in completion. */
+  setGoal(goal: GoalInfo | undefined, supported: boolean): void {
+    this.completion.setGoalSupported(supported);
+    const shown = this.goal !== undefined;
+    this.goal = goal;
+    if (shown !== (goal !== undefined)) this.mountBottom();
+    this.renderStatus();
+  }
+
   setBackgroundWork(summary: string | undefined): void {
     this.backgroundWork = summary;
     this.renderStatus();
@@ -793,6 +806,7 @@ export class App {
   private unmountBottom(): void {
     this.tui.removeChild(this.thinking);
     if (this.spinner) this.tui.removeChild(this.spinner);
+    this.tui.removeChild(this.goalLine);
     this.tui.removeChild(this.input);
     this.tui.removeChild(this.statusLine);
     this.tui.removeChild(this.subagents);
@@ -803,6 +817,7 @@ export class App {
     this.unmountBottom();
     if (!this.thinking.isEmpty()) this.tui.addChild(this.thinking);
     if (this.spinner) this.tui.addChild(this.spinner);
+    if (this.goal) this.tui.addChild(this.goalLine);
     this.tui.addChild(this.input);
     this.tui.addChild(this.statusLine);
     if (this.subagents.isVisible()) this.tui.addChild(this.subagents);
@@ -873,6 +888,7 @@ export class App {
       this.stopPromptCacheTimer();
     }
     this.statusLine.setText(parts.join(dim("  ·  ")));
+    this.goalLine.setText(this.goal ? formatGoalLine(this.goal, this.spinner !== undefined) : "");
     this.tui.requestRender();
   }
 

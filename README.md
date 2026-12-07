@@ -47,6 +47,14 @@ status line. `↓` on an empty prompt selects one, `Enter` shows its transcript 
 of the thread's, and `Esc` returns to the main thread. The subagent view is read-only.
 `/agents` picks from all subagents of the thread, older turns included.
 
+## Goals
+
+`/goal <objective>` sets a goal the agent keeps working toward over several turns, using the
+provider's own goal feature (Codex, Claude, and OpenCode or Antigravity versions that have one).
+`/goal clear`, `/goal pause` and `/goal resume` control it (Claude can only clear). The goal, its
+status and usage show above the prompt. `/goal` is offered in completion only where the provider
+supports it.
+
 ## Side chats
 
 `/side <question>` (or `/btw <question>`) asks a side question without touching the thread: the

@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import type {
   OrchestrationProjectShell,
   OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ProviderGoal,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
@@ -853,4 +854,33 @@ export function skillsForWorkspace(
     skills.push(description ? { name: skill.name, description } : { name: skill.name });
   }
   return { skills, pending: !snapshot || snapshot.slashCommandsPending === true };
+}
+
+/** The goal of the thread's active provider thread, as upstream's web ChatView picks it. */
+export function threadGoal(
+  projection:
+    | (Pick<OrchestrationV2ThreadProjection, "providerThreads"> & {
+        readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "activeProviderThreadId">;
+      })
+    | undefined,
+): OrchestrationV2ProviderGoal | undefined {
+  if (!projection) return undefined;
+  const active = projection.thread.activeProviderThreadId;
+  return projection.providerThreads.find((thread) => thread.id === active)?.goal ?? undefined;
+}
+
+/**
+ * Whether the server runs `/goal` natively for this provider; mirrors upstream
+ * Orchestrator.goalDriverFor. OpenCode and Antigravity tell per session, so a
+ * draft of theirs doesn't know yet.
+ */
+export function supportsNativeGoals(
+  driver: string | undefined,
+  instanceId: string,
+  projection: Pick<OrchestrationV2ThreadProjection, "providerSessions"> | undefined,
+): boolean {
+  if (driver === "codex" || driver === "claudeAgent") return true;
+  if (driver !== "opencode" && driver !== "antigravity") return false;
+  const session = projection?.providerSessions.findLast((item) => item.providerInstanceId === instanceId);
+  return session?.capabilities.turns.supportsNativeGoals === true;
 }

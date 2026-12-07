@@ -1,4 +1,4 @@
-import { SLASH_COMMANDS } from "./commands.js";
+import { GOAL_COMMAND, SLASH_COMMANDS } from "./commands.js";
 import type { WelcomeInfo } from "./welcome.js";
 
 const KEYS: ReadonlyArray<readonly [string, string]> = [
@@ -14,6 +14,10 @@ const KEYS: ReadonlyArray<readonly [string, string]> = [
 export function helpInfo(): WelcomeInfo {
   return {
     title: "help",
-    rows: [...KEYS, ...SLASH_COMMANDS.map((command) => [`/${command.name}`, command.description] as const)],
+    rows: [
+      ...KEYS,
+      ...SLASH_COMMANDS.map((command) => [`/${command.name}`, command.description] as const),
+      ["/goal", `${GOAL_COMMAND.description} (Codex, Claude, OpenCode, Antigravity)`],
+    ],
   };
 }

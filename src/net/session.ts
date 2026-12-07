@@ -43,6 +43,8 @@ import {
   deriveThreadState,
   listSubagents,
   summarizeBackgroundWork,
+  supportsNativeGoals,
+  threadGoal,
   favoriteUnavailableReason,
   findProjectForWorkspace,
   findThreadById,
@@ -266,6 +268,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let generation = 0;
   let lastStateKey: string | undefined;
   let lastBackgroundWork: string | undefined;
+  let lastGoalKey: string | undefined;
   let lastTitle: string | undefined;
   let lastModelKey: string | undefined;
   /** Kind and id of the pending request last shown; "" when none. */
@@ -426,6 +429,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     const stored = shellThread()?.modelSelection;
     if (modelOverride && stored && sameModel(stored, modelOverride)) modelOverride = undefined;
     syncSkills();
+    emitGoal();
     const selection = currentSelection();
     if (!config || !selection) return;
     const effort = currentEffort(selection);
@@ -504,6 +508,17 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onState(derived.state, derived.detail, derived.runningSince, derived.waitingOn);
   };
 
+  const emitGoal = () => {
+    const goal = threadGoal(projection);
+    const selection = currentSelection();
+    const driver = selection && config?.providers.find((item) => item.instanceId === selection.instanceId)?.driver;
+    const supported = selection !== undefined && supportsNativeGoals(driver, selection.instanceId, projection);
+    const key = JSON.stringify([goal ?? null, supported]);
+    if (key === lastGoalKey) return;
+    lastGoalKey = key;
+    events.onGoal(goal, supported);
+  };
+
   const emitBackgroundWork = (summary: string | undefined) => {
     if (summary === lastBackgroundWork) return;
     lastBackgroundWork = summary;
@@ -567,6 +582,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     renderedUserMessages.clear();
     lastStateKey = undefined;
     emitBackgroundWork(undefined);
+    emitGoal();
     lastTitle = undefined;
     lastModelKey = undefined;
     effortOverride = undefined;
@@ -749,6 +765,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
       emitPendingRequest();
       emitSubagents();
+      emitGoal();
       return;
     }
     if (threadSequence !== undefined && item.sequence <= threadSequence) return;
@@ -766,6 +783,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     emitTitle(next.thread.title);
     if (event.type === "runtime-request.updated" || event.type === "turn-item.updated") emitPendingRequest();
     if (event.type === "subagent.updated" || event.type.startsWith("run.")) emitSubagents();
+    // The goal moves with provider-thread updates and the thread's active provider thread.
+    emitGoal();
   };
 
   /** Render the thread's rows from its projection (snapshot, or back from a subagent view). */

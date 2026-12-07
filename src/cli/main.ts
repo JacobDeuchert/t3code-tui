@@ -576,6 +576,7 @@ export async function main(): Promise<void> {
           if (detail) app.addNote(detail);
         },
         onBackgroundWork: (summary) => app.setBackgroundWork(summary),
+        onGoal: (goal, supported) => app.setGoal(goal, supported),
         onSubagents: (rows) => app.setSubagents(rows),
         onAssistantMessage: (id, content, streaming) =>
           app.assistantMessage(id, content, streaming),

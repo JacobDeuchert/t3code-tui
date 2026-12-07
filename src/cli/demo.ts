@@ -339,6 +339,10 @@ export function runDemo(): void {
     { name: "review", description: "Review the pending changes" },
     { name: "commit-by-convention", description: "Write a conventional commit" },
   ]);
+  app.setGoal(
+    { objective: "Make the flaky sync test pass ten runs in a row", status: "active", tokensUsed: 48_200, checks: 2 },
+    true,
+  );
   app.setState("ready");
   app.showWelcome({
     title: "t3code-tui demo",

@@ -7,6 +7,7 @@ import type { NetEvents } from "../src/net/types.js";
 const events: NetEvents = {
   onState: (state, detail) => console.log("state:", state, detail ?? ""),
   onBackgroundWork: (summary) => console.log("background:", summary ?? "none"),
+  onGoal: (goal, supported) => console.log("goal:", goal ?? "none", supported ? "(supported)" : ""),
   onSubagents: (rows) => console.log("subagents:", rows.length),
   onAssistantMessage: () => undefined,
   onReasoning: () => undefined,

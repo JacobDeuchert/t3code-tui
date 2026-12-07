@@ -4,6 +4,8 @@ import * as DateTime from "effect/DateTime";
 import {
   deriveThreadState,
   summarizeBackgroundWork,
+  supportsNativeGoals,
+  threadGoal,
   favoriteUnavailableReason,
   findThreadById,
   listSubagents,
@@ -686,4 +688,37 @@ test("skillsForWorkspace prefers the workspace snapshot and filters skills", asy
     pending: true,
   });
   assert.deepEqual(skillsForWorkspace(providers, "codex", "/repo"), { skills: [], pending: false });
+});
+
+test("threadGoal reads the active provider thread's goal", () => {
+  const goal = { objective: "ship it", status: "active" } as const;
+  const projection = (active: string | null) =>
+    ({
+      thread: { activeProviderThreadId: active },
+      providerThreads: [
+        { id: "old", goal: { objective: "stale", status: "complete" } },
+        { id: "current", goal },
+        { id: "none" },
+      ],
+    }) as unknown as Parameters<typeof threadGoal>[0];
+  assert.deepEqual(threadGoal(projection("current")), goal);
+  assert.equal(threadGoal(projection("none")), undefined);
+  assert.equal(threadGoal(projection(null)), undefined);
+  assert.equal(threadGoal(undefined), undefined);
+});
+
+test("supportsNativeGoals follows the driver, else the provider session", () => {
+  const sessions = (supports: boolean | undefined) =>
+    ({
+      providerSessions: [
+        { providerInstanceId: "oc", capabilities: { turns: { supportsNativeGoals: supports } } },
+      ],
+    }) as unknown as Parameters<typeof supportsNativeGoals>[2];
+  assert.equal(supportsNativeGoals("codex", "codex", undefined), true);
+  assert.equal(supportsNativeGoals("claudeAgent", "claude", undefined), true);
+  assert.equal(supportsNativeGoals("cursor", "cursor", sessions(true)), false);
+  assert.equal(supportsNativeGoals("opencode", "oc", undefined), false);
+  assert.equal(supportsNativeGoals("opencode", "oc", sessions(true)), true);
+  assert.equal(supportsNativeGoals("opencode", "oc", sessions(false)), false);
+  assert.equal(supportsNativeGoals("opencode", "other", sessions(true)), false);
 });

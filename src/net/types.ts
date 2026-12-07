@@ -95,6 +95,16 @@ export interface ActivityGroup {
   running: boolean;
 }
 
+/** A provider goal set with `/goal`; mirrors upstream OrchestrationV2ProviderGoal. */
+export interface GoalInfo {
+  readonly objective: string;
+  readonly status: "active" | "paused" | "blocked" | "usage_limited" | "budget_limited" | "complete";
+  readonly tokensUsed?: number | undefined;
+  readonly tokenBudget?: number | null | undefined;
+  readonly timeUsedSeconds?: number | undefined;
+  readonly checks?: number | undefined;
+}
+
 export interface NetEvents {
   /**
    * Session/turn state derived from shell + thread subscriptions.
@@ -108,6 +118,11 @@ export interface NetEvents {
    * e.g. "1 subagent, 2 shells"; undefined when none.
    */
   onBackgroundWork: (summary: string | undefined) => void;
+  /**
+   * The thread's provider goal (`/goal`), undefined when none; `supported`
+   * when the current provider runs `/goal` natively.
+   */
+  onGoal: (goal: GoalInfo | undefined, supported: boolean) => void;
   /** Assistant output. Streaming=true content is a delta to append; false replaces. */
   onAssistantMessage: (messageId: string, content: string, streaming: boolean) => void;
   /**

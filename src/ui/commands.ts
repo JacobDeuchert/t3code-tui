@@ -24,6 +24,12 @@ export const SLASH_COMMANDS = [
   { name: "help", description: "Keys and commands" },
 ] as const satisfies readonly SlashCommand[];
 
+/** Sent to the server as a prompt, which runs it as the provider's own goal. */
+export const GOAL_COMMAND: SlashCommand = {
+  name: "goal",
+  description: "Goal the agent keeps working toward [objective | clear | pause | resume]",
+};
+
 export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];
 
 /** Commands that take text after the name; the rest must stand alone. */
@@ -82,6 +88,7 @@ function commandItem(command: SlashCommand): AutocompleteItem {
 export class SlashCommandProvider extends CombinedAutocompleteProvider {
   readonly triggerCharacters = ["$"];
   private skills: readonly CompletableSkill[] = [];
+  private goalSupported = false;
 
   constructor() {
     super([...SLASH_COMMANDS], process.cwd(), null);
@@ -89,6 +96,11 @@ export class SlashCommandProvider extends CombinedAutocompleteProvider {
 
   setSkills(skills: readonly CompletableSkill[]): void {
     this.skills = skills;
+  }
+
+  /** Offer `/goal` only where the provider runs it natively. */
+  setGoalSupported(supported: boolean): void {
+    this.goalSupported = supported;
   }
 
   override async getSuggestions(
@@ -107,6 +119,7 @@ export class SlashCommandProvider extends CombinedAutocompleteProvider {
     if (cursorLine !== 0 || !before.startsWith("/") || before.includes(" ")) return null;
     const entries = [
       ...SLASH_COMMANDS.map((command) => ({ key: command.name, item: commandItem(command) })),
+      ...(this.goalSupported ? [{ key: GOAL_COMMAND.name, item: commandItem(GOAL_COMMAND) }] : []),
       ...this.skills.map((skill) => ({ key: skill.name, item: skillItem(skill) })),
     ];
     const items = fuzzyFilter(entries, before.slice(1), (entry) => entry.key).map(
