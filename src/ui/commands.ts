@@ -56,6 +56,48 @@ export function parseSlashCommand(text: string): SlashCommandInvocation | undefi
   return COMMANDS_WITH_ARG.has(name) ? { name, arg } : undefined;
 }
 
+/** Edit distance with adjacent swaps counted as one edit (`nwe` → `new` is 1). */
+function typoDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) =>
+    Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)),
+  );
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i]![j] = Math.min(d[i]![j]!, d[i - 2]![j - 2]! + 1);
+      }
+    }
+  }
+  return d[a.length]![b.length]!;
+}
+
+/**
+ * Why a prompt that isn't a command looks like a botched one: a near miss of a
+ * command name (`/)ew`, `/nwe`), or a command given an argument it doesn't take
+ * (`/new foo`). Anything else starting with `/` (`/api is down`, a path) is an
+ * ordinary prompt. Short names allow one typo, longer ones two.
+ */
+export function slashCommandTypo(text: string): string | undefined {
+  const match = /^\/(\S+)(\s+\S)?/.exec(text.trim());
+  const typed = match?.[1];
+  const token = typed?.toLowerCase();
+  if (!token || token.includes("/") || token === GOAL_COMMAND.name) return undefined;
+  const names = [...SLASH_COMMANDS.map((command) => command.name), GOAL_COMMAND.name];
+  let best: { name: string; distance: number } | undefined;
+  for (const name of names) {
+    const distance = typoDistance(token, name);
+    if (distance <= (name.length <= 4 ? 1 : 2) && (!best || distance < best.distance)) {
+      best = { name, distance };
+    }
+  }
+  if (!best) return undefined;
+  return typed === best.name && match?.[2]
+    ? `/${best.name} takes no argument`
+    : `/${typed} isn't a command — did you mean /${best.name}?`;
+}
+
 /** A provider skill the prompt completes as `$name`. */
 export interface CompletableSkill {
   name: string;

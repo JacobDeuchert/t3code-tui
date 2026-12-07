@@ -44,3 +44,20 @@ test("SlashCommandProvider completes skills after / and $", async () => {
   const fromSlash = provider.applyCompletion(["/depl"], 0, 5, slash!.items[0]!, "/depl");
   assert.deepEqual(fromSlash, { lines: ["$deploy "], cursorLine: 0, cursorCol: 8 });
 });
+
+test("slashCommandTypo flags near misses only", async () => {
+  const { slashCommandTypo } = await import("./commands.js");
+  assert.equal(slashCommandTypo("/)ew"), "/)ew isn't a command — did you mean /new?");
+  assert.equal(slashCommandTypo("/nwe"), "/nwe isn't a command — did you mean /new?");
+  assert.equal(slashCommandTypo("/New"), "/New isn't a command — did you mean /new?");
+  assert.equal(slashCommandTypo("/reusme"), "/reusme isn't a command — did you mean /resume?");
+  assert.equal(slashCommandTypo("/snoze 2h"), "/snoze isn't a command — did you mean /snooze?");
+  assert.equal(slashCommandTypo("/new feature is broken"), "/new takes no argument");
+  assert.equal(slashCommandTypo("/api returns 500"), undefined);
+  assert.equal(slashCommandTypo("/etc/hosts is wrong"), undefined);
+  assert.equal(slashCommandTypo("/home/dev/file.ts is broken"), undefined);
+  assert.equal(slashCommandTypo("/compact"), undefined);
+  assert.equal(slashCommandTypo("/goal ship it"), undefined);
+  assert.equal(slashCommandTypo("/nod"), undefined);
+  assert.equal(slashCommandTypo("what about /new"), undefined);
+});

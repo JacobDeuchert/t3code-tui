@@ -41,6 +41,7 @@ import { modelItems, Picker, threadItems } from "./picker.js";
 import {
   type CompletableSkill,
   parseSlashCommand,
+  slashCommandTypo,
   SlashCommandProvider,
   type SlashCommandInvocation,
 } from "./commands.js";
@@ -160,6 +161,8 @@ export class App {
   private serverWait: { url: string; retryAt: number; timer: NodeJS.Timeout } | undefined;
   private backgroundWork: string | undefined;
   private goal: GoalInfo | undefined;
+  /** A prompt held as a likely command typo; submitting it unchanged sends it. */
+  private heldTypo: string | undefined;
   private goalLine = new Text("");
   /** Spinner above the input while a turn runs; replaces the status-line state. */
   private spinner: Loader | undefined;
@@ -197,6 +200,14 @@ export class App {
       const trimmed = text.trim();
       if (trimmed.length === 0) return;
       const command = parseSlashCommand(trimmed);
+      // A likely mistyped command is held once; Enter on the same text sends it anyway.
+      const typo = command ? undefined : slashCommandTypo(trimmed);
+      if (typo && this.heldTypo !== trimmed) {
+        this.heldTypo = trimmed;
+        this.addNote(`${typo} (Enter again sends it to the model)`);
+        return;
+      }
+      this.heldTypo = undefined;
       // Provider-native subagents can't take messages; the prompt stays for the main thread.
       const viewing = this.subagents.getViewing();
       if (!command && viewing && !viewing.canMessage) {
