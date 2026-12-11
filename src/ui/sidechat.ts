@@ -35,7 +35,7 @@ export interface SideChatHandlers {
 
 /**
  * The side chat window: a floating panel over the bottom of the screen with
- * the side chat's transcript (its tail; PgUp/PgDn scroll) and its own prompt.
+ * the side chat's transcript (its tail; Ctrl+↑/↓ scroll) and its own prompt.
  * Approvals and questions of the side chat take over that prompt, like the
  * main thread's do. The App owns the overlay and the Esc/Ctrl+C keys.
  */
@@ -57,7 +57,7 @@ export class SideChatPanel implements Component, Focusable {
   private noted = new Set<string>();
   /** Lines scrolled up from the bottom; 0 follows the newest output. */
   private scroll = 0;
-  /** Transcript rows the last render had room for (PgUp/PgDn step). */
+  /** Transcript rows the last render had room for (Ctrl+↑/↓ step). */
   private room = MIN_ROWS;
   /** Set while the main thread waits on an approval/question of its own. */
   private mainNotice: string | undefined;
@@ -186,9 +186,9 @@ export class SideChatPanel implements Component, Focusable {
   }
 
   handleInput(data: string): void {
-    if (this.input === this.editor && (matchesKey(data, "pageUp") || matchesKey(data, "pageDown"))) {
+    if (this.input === this.editor && (matchesKey(data, "ctrl+up") || matchesKey(data, "ctrl+down"))) {
       const step = Math.max(1, this.room - 1);
-      this.scroll = Math.max(0, this.scroll + (matchesKey(data, "pageUp") ? step : -step));
+      this.scroll = Math.max(0, this.scroll + (matchesKey(data, "ctrl+up") ? step : -step));
       this.tui.requestRender();
       return;
     }
@@ -200,7 +200,7 @@ export class SideChatPanel implements Component, Focusable {
     const more = [hiddenAbove > 0 ? `↑ ${hiddenAbove}` : "", hiddenBelow > 0 ? `↓ ${hiddenBelow}` : ""]
       .filter(Boolean)
       .join(" ");
-    const title = colors.accent("── side chat ") + (more ? dim(`· ${more} more lines (PgUp/PgDn) `) : "");
+    const title = colors.accent("── side chat ") + (more ? dim(`· ${more} more lines (Ctrl+↑/↓) `) : "");
     const fill = Math.max(0, width - visibleWidth(title));
     return truncateToWidth(title + colors.muted("─".repeat(fill)), width);
   }
@@ -212,7 +212,7 @@ export class SideChatPanel implements Component, Focusable {
       const elapsed = formatDuration(Date.now() - this.runningSince);
       lines.push(truncateToWidth(colors.accent("Working… ") + dim(`(${elapsed} · esc to interrupt)`), width));
     } else if (this.input === this.editor) {
-      lines.push(truncateToWidth(dim("Esc close · PgUp/PgDn scroll"), width));
+      lines.push(truncateToWidth(dim("Esc close · Ctrl+↑/↓ scroll"), width));
     }
     return lines;
   }
