@@ -1658,6 +1658,25 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         }
       });
     },
+    forkThread: async () => {
+      if (opts.readOnly) throw new Error("read-only session cannot fork");
+      const source = threadId;
+      if (!source) throw new Error("nothing to fork yet — send a prompt first");
+      const commands = activeCommands;
+      if (!commands) throw new Error("not connected — the thread was not forked");
+      const target = ThreadId.make(randomUUID());
+      // The server names it "<title> fork" and hands the context over.
+      await commands.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make(randomUUID()),
+        createdBy: "user",
+        creationSource: CREATION_SOURCE,
+        sourceThreadId: source,
+        targetThreadId: target,
+        sourcePoint: { type: "latest_stable" },
+      });
+      return target;
+    },
     listSideChats: () => {
       if (threadId === undefined || !config) return [];
       const serverConfig = config;

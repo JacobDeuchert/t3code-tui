@@ -390,6 +390,11 @@ export interface Session {
    * context, asked `text`. Its events arrive via `onSideChat`.
    */
   startSideChat: (text: string, images?: readonly PromptImage[]) => void;
+  /**
+   * Fork the attached thread at its latest stable point into a new, visible
+   * thread; resolves with the fork's id. The server carries the context over.
+   */
+  forkThread: () => Promise<string>;
   /** The attached thread's side chats, most recently active first (`/side-resume`). */
   listSideChats: () => ThreadCandidate[];
   /** Subscribe to side chat `id` (default: the last one) again; false when there is none. */

@@ -65,6 +65,13 @@ window when idle), `Ctrl+C` clears its prompt (or closes it). The side chat's ap
 questions are answered in the window. Closing leaves the side chat on the server; `/side` alone reopens the
 last one, `/side-resume` picks from all of the thread's side chats. Needs a server with side chat support and a thread with at least one message.
 
+## Forking
+
+`/fork` forks the thread at its latest stable point into a new, visible thread (`<title> fork`;
+the server carries the context over, no messages are copied). Inside herdr the fork opens as
+`t3t -r <fork-id>` in a new pane split off the focused pane of the same workspace (the herdr
+fork's `pane.run_command` with `workspace_id`); elsewhere the TUI prints that command.
+
 ## Images
 
 Pasting the path of a PNG/JPEG/GIF/WebP file (≤10 MiB) attaches it as `[Image #n]`;

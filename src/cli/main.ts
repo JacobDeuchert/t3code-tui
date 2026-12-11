@@ -47,6 +47,7 @@ commands: /resume switch to another thread in this folder · /new start a new th
           /permission [ask|edits|auto|full] set the permission mode
           /effort [level] set the reasoning effort (picker without a level)
           /side <question> (or /btw) ask in a side chat window · /side reopens it
+          /fork fork this thread into a new herdr pane (same workspace)
 
 keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt
       Ctrl+S stash the prompt (it returns after the next prompt or command)
@@ -57,6 +58,11 @@ keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt
 
 function stateFromNet(state: ThreadState): Parameters<App["setState"]>[0] {
   return state;
+}
+
+/** Quote `arg` for a POSIX shell line unless it is plainly safe. */
+function shellQuote(arg: string): string {
+  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
 }
 
 function herdrStateFromNet(state: ThreadState): HerdrAgentState {
@@ -199,6 +205,13 @@ export async function main(): Promise<void> {
     if (thread) promptSent = false;
     void herdr.reportDraftPrompt(!thread && (promptHasText || promptSent));
   };
+  /** How to start t3t on `threadId` (herdr resume command, /fork pane). */
+  const attachArgv = (threadId: string) => [
+    "t3t",
+    ...(values.server ? ["--server", values.server] : []),
+    "-r",
+    threadId,
+  ];
   const reportToHerdr = (state: HerdrAgentState = herdrState) => {
     herdrState = state;
     reportDraftPrompt();
@@ -210,9 +223,7 @@ export async function main(): Promise<void> {
     // serializes release and report, including rapid thread switches.
     if (reportedThread && !threadId) void herdr.releaseAgent();
     reportedThread = threadId;
-    const resumeArgv = threadId
-      ? ["t3t", ...(values.server ? ["--server", values.server] : []), "-r", threadId]
-      : undefined;
+    const resumeArgv = threadId ? attachArgv(threadId) : undefined;
     void herdr.reportAgent(state, resumeArgv);
   };
   const panelsByKey = new Map<string, PanelBinding>(panels.map((panel) => [panel.key, panel]));
@@ -326,6 +337,27 @@ export async function main(): Promise<void> {
             app.closeSideChat();
             if (current.reopenSideChat(id)) app.openSideChat();
           });
+          return;
+        }
+        case "fork": {
+          if (!current.hasThread()) {
+            app.addNote("nothing to fork yet — send a prompt first");
+            return;
+          }
+          void current
+            .forkThread()
+            .then(async (id) => {
+              const command = attachArgv(id).map(shellQuote).join(" ");
+              if (!herdr.canRunInWorkspace) {
+                app.addNote(`forked — open it with ${command}`);
+                return;
+              }
+              await herdr.runCommandInWorkspace(command);
+              app.addNote("forked into a new pane");
+            })
+            .catch((err: unknown) => {
+              app.addErrorNote(`fork: ${err instanceof Error ? err.message : String(err)}`);
+            });
           return;
         }
         case "copy-id": {

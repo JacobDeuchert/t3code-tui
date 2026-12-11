@@ -10,6 +10,7 @@ export const SLASH_COMMANDS = [
   { name: "resume", description: "Resume another thread" },
   { name: "new", description: "Start a new thread" },
   { name: "new-settle", description: "Settle and start a new thread" },
+  { name: "fork", description: "Fork this thread (new herdr pane)" },
   { name: "copy-id", description: "Copy the thread ID" },
   { name: "settle", description: "Mark this thread done" },
   { name: "snooze", description: "Snooze this thread [2h | 18:00 | monday]" },

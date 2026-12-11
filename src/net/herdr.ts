@@ -44,6 +44,7 @@ const DRAFT_PROMPT_TOKEN = "draft_prompt";
 export class HerdrClient {
   private socketPath: string | undefined;
   private paneId: string | undefined;
+  private workspaceId: string | undefined;
   private nextId = 1;
   private lastSeq = 0;
   private lastReport: string | undefined;
@@ -54,6 +55,12 @@ export class HerdrClient {
   constructor(env: NodeJS.ProcessEnv = process.env) {
     this.socketPath = env.HERDR_SOCKET_PATH;
     this.paneId = env.HERDR_PANE_ID;
+    this.workspaceId = env.HERDR_WORKSPACE_ID;
+  }
+
+  /** True when a command can open in a new pane of this workspace. */
+  get canRunInWorkspace(): boolean {
+    return this.socketPath !== undefined && this.workspaceId !== undefined;
   }
 
   /** False when not running under herdr; callers can skip UI affordances. */
@@ -75,6 +82,20 @@ export class HerdrClient {
       ...(request.height !== undefined ? { height: request.height } : {}),
       ...(request.cwd ? { cwd: request.cwd } : {}),
       ...(request.env ? { env: request.env } : {}),
+      focus: true,
+    });
+  }
+
+  /**
+   * Run `command` (one shell line) in a new pane split off the focused pane of
+   * this pane's workspace. herdr-fork `pane.run_command`: the pane's process is
+   * the command itself, no shell echo; on a non-zero exit it waits for Enter.
+   */
+  async runCommandInWorkspace(command: string): Promise<void> {
+    if (!this.workspaceId) throw new Error("not running inside a herdr workspace");
+    await this.call("pane.run_command", {
+      command,
+      workspace_id: this.workspaceId,
       focus: true,
     });
   }
