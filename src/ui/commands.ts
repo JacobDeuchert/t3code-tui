@@ -14,6 +14,7 @@ export const SLASH_COMMANDS = [
   { name: "copy-id", description: "Copy the thread ID" },
   { name: "settle", description: "Mark this thread done" },
   { name: "snooze", description: "Snooze this thread [2h | 18:00 | monday]" },
+  { name: "browser", description: "Attach to a browser tab in this thread" },
   { name: "agents", description: "View a subagent" },
   { name: "side", description: "Side chat [question]" },
   { name: "btw", description: "Alias for /side" },

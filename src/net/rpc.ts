@@ -1,3 +1,4 @@
+import { PreviewEvent, PreviewListInput, PreviewListResult } from "../../vendor/t3code/contracts/preview.js";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -126,6 +127,17 @@ const LooseServerConfigError = Schema.Struct({
 });
 
 export const TuiRpcGroup = RpcGroup.make(
+  Rpc.make("preview.list", {
+    payload: PreviewListInput,
+    success: PreviewListResult,
+    error: EnvironmentAuthorizationError,
+  }),
+  Rpc.make("subscribePreviewEvents", {
+    payload: Schema.Struct({}),
+    success: PreviewEvent,
+    error: EnvironmentAuthorizationError,
+    stream: true,
+  }),
   Rpc.make(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, {
     payload: OrchestrationV2RpcSchemas.dispatchCommand.input,
     success: OrchestrationV2RpcSchemas.dispatchCommand.output,

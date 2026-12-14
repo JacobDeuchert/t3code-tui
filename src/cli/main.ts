@@ -23,6 +23,7 @@ import type {
 } from "../net/types.js";
 import { matchEffort } from "../net/logic.js";
 import { connect, settleThread } from "../net/session.js";
+import { openBrowser } from "../net/browser.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
 import { formatWake, parseSnooze } from "../ui/snooze.js";
@@ -47,6 +48,7 @@ commands: /resume switch to another thread in this folder · /new start a new th
           /permission [ask|edits|auto|full] set the permission mode
           /effort [level] set the reasoning effort (picker without a level)
           /side <question> (or /btw) ask in a side chat window · /side reopens it
+          /browser or Alt+P attach to a server browser tab
           /fork fork this thread into a new herdr pane (same workspace)
 
 keys: Enter send · Esc interrupt turn · Ctrl+C clear prompt
@@ -292,6 +294,18 @@ export async function main(): Promise<void> {
             if (!id) return;
             app.resetTranscript();
             current.switchThread(id);
+          });
+          return;
+        }
+        case "browser": {
+          if (!herdr.available) {
+            app.addNote("browser viewing requires herdr and the local.link-router web pane");
+            return;
+          }
+          void app.pickBrowserTab().then(async (tab) => {
+            if (tab) await openBrowser(herdr, serverUrl, token, tab);
+          }).catch((error: unknown) => {
+            app.addErrorNote(`browser: ${error instanceof Error ? error.message : String(error)}`);
           });
           return;
         }
@@ -621,6 +635,7 @@ export async function main(): Promise<void> {
           // A new thread's id first exists around here; refresh the resume argv.
           reportToHerdr();
         },
+        onBrowserTabs: (tabs) => app.setBrowserTabs(tabs),
         onContextWindow: (used, max) => app.setContextWindow(used, max),
         onPromptCache: (expiresAt, estimated) => app.setPromptCache(expiresAt, estimated),
         onModel: (label, effort) => {

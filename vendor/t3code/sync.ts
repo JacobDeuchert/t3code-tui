@@ -33,6 +33,8 @@ const contracts = [
   "chatAttachment",
   "checkpointDiff",
   "composerContext",
+  "browserProfile",
+  "preview",
   "environment",
   "guestShare",
   "issue",
@@ -75,6 +77,25 @@ const files: Array<{ src: string; dest: string; rewrites: Rewrite[] }> = [
     dest: `shared/${name}.ts`,
     rewrites: [tsExtensionImports, ...packageImports("../")],
   })),
+  {
+    src: "packages/client-runtime/src/device/hubAccess.ts",
+    dest: "client-runtime/hubAccess.ts",
+    rewrites: [],
+  },
+  {
+    src: "packages/client-runtime/src/preview/serverBrowserStream.ts",
+    dest: "client-runtime/serverBrowserStream.ts",
+    // The standalone viewer has no package loader, translations or Effect runtime.
+    rewrites: [
+      [/\.\.\/device\/hubAccess\.ts/, "./hubAccess.js"],
+      [/import \{\n  PREVIEW_STREAM[\s\S]*?export const PREVIEW_STREAM_BASE_PATH/, `import type { PreviewStreamHostSetup, PreviewViewportSetting } from "../contracts/preview.js";
+const PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE = 4503;
+
+export const PREVIEW_STREAM_BASE_PATH`],
+      [/export const previewStreamControlLabel[\s\S]*?(?=const isPreviewStreamDialog)/, ""],
+      [/export const previewStreamHostSetupMessage[\s\S]*/, ""],
+    ],
+  },
   ...["orchestrationV2Projection", "shellReducer"].map((name) => ({
     src: `packages/client-runtime/src/state/${name}.ts`,
     dest: `client-runtime/${name}.ts`,

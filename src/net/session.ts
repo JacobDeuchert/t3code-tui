@@ -67,6 +67,7 @@ import {
   planVisit,
   offeredPromptSuggestion,
 } from "./logic.js";
+import { trackBrowserTabs } from "./browserTabs.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import { PersistChatAttachmentsResult } from "../../vendor/t3code/contracts/chatAttachment.js";
 import type {
@@ -258,6 +259,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let currentAbort: AbortController | undefined;
   let activeCommands: Commands | undefined;
   let activeSubscribeThread: ((id: ThreadId) => void) | undefined;
+  let watchTabs: ((id?: ThreadId) => void) | undefined;
   let activeThreadFiber: Fiber.Fiber<void, unknown> | undefined;
   /** The server's predicted next prompt for the thread (unpersisted, upstream "Suggest next prompt"). */
   let suggestionFiber: Fiber.Fiber<void, unknown> | undefined;
@@ -579,6 +581,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     stopView();
     stopSide();
     lastSideId = undefined;
+    watchTabs?.();
     activeThreadFiber?.interruptUnsafe();
     activeThreadFiber = undefined;
     stopSuggestion();
@@ -996,7 +999,34 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         refreshProviders: (input) => Effect.runPromise(client["server.refreshProviders"](input)),
       };
       activeCommands = commands;
+      if (events.onBrowserTabs) {
+        const publish = events.onBrowserTabs;
+        let tracker: ReturnType<typeof trackBrowserTabs> | undefined;
+        let listing: Fiber.Fiber<void, unknown> | undefined;
+        yield* client.subscribePreviewEvents({}).pipe(
+          Stream.runForEach((event) => Effect.sync(() => tracker?.receive(event))),
+          Effect.forkScoped,
+        );
+        watchTabs = (id) => {
+          listing?.interruptUnsafe();
+          tracker = undefined;
+          publish([]);
+          if (!id) return;
+          const current = trackBrowserTabs(id, publish);
+          tracker = current;
+          listing = Effect.runFork(client["preview.list"]({ threadId: id }).pipe(
+            Effect.map((snapshot) => {
+              if (tracker === current) current.initialize(snapshot);
+            }),
+            Effect.onError(() => Effect.sync(() => {
+              if (tracker === current) tracker = undefined;
+            })),
+          ));
+        };
+        yield* Effect.addFinalizer(() => Effect.sync(() => listing?.interruptUnsafe()));
+      }
       activeSubscribeThread = (id) => {
+        watchTabs?.(viewId ?? id);
         activeThreadFiber?.interruptUnsafe();
         const input =
           threadSequence === undefined ? { threadId: id } : { threadId: id, afterSequence: threadSequence };
@@ -1167,6 +1197,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       await Effect.runPromise(program, { signal: controller.signal });
     } finally {
       if (generation === attemptGeneration) {
+        watchTabs = undefined;
+        events.onBrowserTabs?.([]);
         activeCommands = undefined;
         activeSubscribeThread = undefined;
         activeSubscribeView = undefined;
@@ -1629,6 +1661,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       if (id === undefined) {
         if (viewId === undefined) return;
         stopView();
+        watchTabs?.(threadId);
         // The transcript was reset: show every row again, own unechoed prompts included.
         renderedUserMessages.clear();
         ownMessageIds.clear();
@@ -1639,6 +1672,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       }
       stopView();
       viewId = ThreadId.make(id);
+      watchTabs?.(viewId);
       activeSubscribeView?.(viewId);
       emitSubagents();
     },

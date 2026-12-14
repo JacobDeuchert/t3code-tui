@@ -11,6 +11,7 @@ import {
   Text,
   TuiMainScreen,
 } from "@earendil-works/pi-tui";
+import type { BrowserTab } from "../net/types.js";
 import { bold, colors, dim, editorTheme, formatActivity, markdownTheme } from "./theme.js";
 import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
@@ -134,6 +135,7 @@ function formatCountdown(ms: number): string {
  */
 export class App {
   private tui: TuiMainScreen;
+  private browserTabs: readonly BrowserTab[] = [];
   private statusLine = new Text("");
   private editor: SkillEditor;
   private completion = new SlashCommandProvider();
@@ -414,6 +416,28 @@ export class App {
   setBackgroundWork(summary: string | undefined): void {
     this.backgroundWork = summary;
     this.renderStatus();
+  }
+
+  setBrowserTabs(tabs: typeof this.browserTabs): void {
+    const changed = tabs.length !== this.browserTabs.length;
+    this.browserTabs = tabs;
+    if (changed) this.renderStatus();
+  }
+
+  async pickBrowserTab() {
+    const tabs = this.browserTabs;
+    if (!tabs.length) {
+      this.addNote("no server browser tabs in this thread");
+      return;
+    }
+    if (tabs.length === 1) return tabs[0];
+    const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim();
+    const id = await this.pick("Attach to browser", tabs.map(({ tabId, title, url }) => ({
+      value: tabId,
+      label: clean(title) || clean(url) || "New tab",
+      description: title ? clean(url) : "",
+    })));
+    return this.browserTabs.find((tab) => tab.tabId === id);
   }
 
   setContextWindow(usedTokens: number, maxTokens?: number): void {
@@ -907,6 +931,7 @@ export class App {
     } else if (this.state !== "ready") {
       parts.push(STATE_LABEL[this.state]);
     }
+    if (this.browserTabs.length) parts.push(colors.accent(`/browser ${this.browserTabs.length}`));
     if (this.backgroundWork) parts.push(colors.accent("⚙ ") + dim(this.backgroundWork));
     if (this.stash) parts.push(colors.warn("stashed prompt"));
     if (this.contextWindow) {
@@ -1150,6 +1175,10 @@ export class App {
         this.handlers.onKeyAction?.(actionId);
         return { consume: true };
       }
+    }
+    if (this.input === this.editor && matchesKey(data, "alt+p")) {
+      this.handlers.onCommand({ name: "browser" });
+      return { consume: true };
     }
     return undefined;
   }

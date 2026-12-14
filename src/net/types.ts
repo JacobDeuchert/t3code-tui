@@ -3,6 +3,13 @@
  * Nothing outside src/net may import Effect; nothing in here does either.
  */
 
+export interface BrowserTab {
+  threadId: string;
+  tabId: string;
+  title: string;
+  url: string;
+}
+
 export type ThreadState = "ready" | "running" | "blocked" | "error" | "disconnected";
 
 /** Mirrors upstream RuntimeMode: how much the agent may do without asking. */
@@ -147,6 +154,7 @@ export interface NetEvents {
   ) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
+  onBrowserTabs?: (tabs: readonly BrowserTab[]) => void;
   /** Latest provider context-window usage (from provider-turn token usage). */
   onContextWindow: (usedTokens: number, maxTokens?: number) => void;
   /**

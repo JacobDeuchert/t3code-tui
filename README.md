@@ -97,6 +97,21 @@ Inside herdr (`HERDR_SOCKET_PATH` + `HERDR_PANE_ID` set) the TUI reports its pan
 `t3t -r <thread-id>` as resume command, so herdr can reopen the thread after a restart. On quit
 the pane is released back to herdr's own detection.
 
+## Browser tabs
+
+T3 runs browser tabs in the background. The status line shows `/browser N`
+for the current thread (or the subagent you are viewing). Press **Alt+P** or
+run `/browser` to watch a tab. With several tabs, pick one by title or URL.
+**Take control** forwards mouse and keyboard input to that same tab;
+**Release control** hands it back. Close the overlay to detach without closing
+the tab. An agent can still close its own tabs.
+
+Requires a T3 server with agent browser access and working headless Chrome,
+plus herdr's `local.link-router` web pane running `terminal-browser` on the
+same machine as t3t. Only attaching starts a viewer. A temporary loopback
+page exchanges a single-use link for a short-lived T3 media ticket; the T3
+bearer token stays in t3t. Reopen `/browser` if the connection expires.
+
 ## Floating panels (herdr)
 
 Keys in the TUI can open a herdr **plugin pane**. The example plugin uses
