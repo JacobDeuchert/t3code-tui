@@ -628,6 +628,7 @@ export async function main(): Promise<void> {
           app.setEffort(effort?.value ?? null);
         },
         onSkills: (skills) => app.setSkills(skills),
+        onPromptSuggestion: (text) => app.setPromptSuggestion(text),
         onPendingRequest: (request) => app.setPendingRequest(request),
         onNote: (text) => app.addNote(text),
         onWaitingForServer: (retryAt) => app.waitForServer(serverUrl, retryAt),

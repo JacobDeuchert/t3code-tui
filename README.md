@@ -40,6 +40,14 @@ and complete in the prompt: `/` lists them after the built-in commands, `$` list
 the text. A skill is written as `$name`, like in t3code's web composer; the server turns it into the
 provider's own invocation (Claude's `/name`). Mentions of known skills are colored in the prompt.
 
+## Suggested next prompt
+
+When the server's **Settings → Threads → Suggest next prompt** is on (the default), a finished
+turn leaves a predicted next message dimmed in the empty prompt, for providers that predict one
+(Claude, Codex, Pi, ACP agents). `Tab` or `→` takes it into the prompt to send or edit, `Esc`
+dismisses it. It disappears as soon as a new turn starts and isn't offered while a subagent is
+viewed. Servers without the feature never show one.
+
 ## Subagents
 
 The thread's subagents (running ones, and those of the latest turn) are listed below the

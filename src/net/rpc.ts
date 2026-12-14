@@ -111,6 +111,12 @@ export const TuiServerConfig = Schema.Struct({
     }),
   ),
   providers: ForwardCompatibleArray(TuiProvider),
+  settings: Schema.optionalKey(
+    Schema.Struct({
+      /** Settings → Threads → Suggest next prompt; missing on servers without the feature. */
+      promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
 });
 export type TuiServerConfig = typeof TuiServerConfig.Type;
 
@@ -140,6 +146,12 @@ export const TuiRpcGroup = RpcGroup.make(
     payload: OrchestrationV2RpcSchemas.subscribeThread.input,
     success: OrchestrationV2RpcSchemas.subscribeThread.output,
     error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
+    stream: true,
+  }),
+  Rpc.make(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, {
+    payload: OrchestrationV2RpcSchemas.subscribePromptSuggestion.input,
+    success: OrchestrationV2RpcSchemas.subscribePromptSuggestion.output,
+    error: EnvironmentAuthorizationError,
     stream: true,
   }),
   Rpc.make("projects.mutate", {

@@ -163,6 +163,9 @@ export class App {
   private goal: GoalInfo | undefined;
   /** A prompt held as a likely command typo; submitting it unchanged sends it. */
   private heldTypo: string | undefined;
+  /** The server's predicted next prompt; offered on an empty prompt until accepted or dismissed. */
+  private promptSuggestion: string | undefined;
+  private dismissedSuggestion: string | undefined;
   private goalLine = new Text("");
   /** Spinner above the input while a turn runs; replaces the status-line state. */
   private spinner: Loader | undefined;
@@ -279,6 +282,39 @@ export class App {
     this.completion.setSkills(skills);
     this.editor.setSkillNames(skills.map((skill) => skill.name));
     this.tui.requestRender();
+  }
+
+  /** The provider's predicted next prompt, or undefined once there is none. */
+  setPromptSuggestion(text: string | undefined): void {
+    this.promptSuggestion = text;
+    this.renderSuggestion();
+  }
+
+  /** The suggestion Tab would take now: not dismissed, and the prompt goes to the main thread. */
+  private offeredSuggestion(): string | undefined {
+    const text = this.promptSuggestion;
+    if (text === undefined || text === this.dismissedSuggestion) return undefined;
+    if (this.subagents.getViewing() !== undefined) return undefined;
+    return text;
+  }
+
+  private renderSuggestion(): void {
+    this.editor.setGhostText(this.offeredSuggestion());
+    this.tui.requestRender();
+  }
+
+  /** Tab or → takes the suggestion into an empty prompt, Esc dismisses it. */
+  private suggestionInput(data: string): { consume: true } | undefined {
+    const text = this.offeredSuggestion();
+    if (text === undefined || this.input !== this.editor) return undefined;
+    if (this.editor.getText().length > 0 || this.editor.isShowingAutocomplete()) return undefined;
+    const accept = matchesKey(data, "tab") || matchesKey(data, "right");
+    if (!accept && !matchesKey(data, "escape")) return undefined;
+    if (accept) this.editor.setText(text);
+    // Either way it's used up; a cleared prompt doesn't bring it back.
+    this.dismissedSuggestion = text;
+    this.renderSuggestion();
+    return { consume: true };
   }
 
   setModelLabel(label: string): void {
@@ -1070,6 +1106,8 @@ export class App {
     }
     const subagentKey = this.subagentInput(data);
     if (subagentKey) return subagentKey;
+    const suggestionKey = this.suggestionInput(data);
+    if (suggestionKey) return suggestionKey;
     // Over a picker or request prompt, Esc belongs to it (e.g. declines a secret mid-run).
     if (
       matchesKey(data, "escape") &&

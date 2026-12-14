@@ -3,6 +3,7 @@ import test from "node:test";
 import * as DateTime from "effect/DateTime";
 import {
   deriveThreadState,
+  offeredPromptSuggestion,
   summarizeBackgroundWork,
   supportsNativeGoals,
   threadGoal,
@@ -721,4 +722,19 @@ test("supportsNativeGoals follows the driver, else the provider session", () => 
   assert.equal(supportsNativeGoals("opencode", "oc", sessions(true)), true);
   assert.equal(supportsNativeGoals("opencode", "oc", sessions(false)), false);
   assert.equal(supportsNativeGoals("opencode", "other", sessions(true)), false);
+});
+
+test("offeredPromptSuggestion: only for the latest completed run", () => {
+  const run = (id: string, status: string, startedAt: unknown = "t") => ({ id, status, startedAt });
+  const suggestion = { runId: "r2", text: "run the tests" };
+  assert.equal(offeredPromptSuggestion(suggestion, [run("r1", "completed"), run("r2", "completed")]), "run the tests");
+  assert.equal(offeredPromptSuggestion(suggestion, [run("r2", "completed"), run("r3", "running")]), undefined);
+  assert.equal(offeredPromptSuggestion(suggestion, [run("r2", "failed")]), undefined);
+  assert.equal(offeredPromptSuggestion(null, [run("r2", "completed")]), undefined);
+  assert.equal(offeredPromptSuggestion(suggestion, undefined), undefined);
+  // A queued run withdrawn before it started leaves the previous run's suggestion.
+  assert.equal(
+    offeredPromptSuggestion(suggestion, [run("r2", "completed"), run("r3", "cancelled", null)]),
+    "run the tests",
+  );
 });

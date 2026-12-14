@@ -4,6 +4,7 @@ import type { WelcomeInfo } from "./welcome.js";
 const KEYS: ReadonlyArray<readonly [string, string]> = [
   ["Enter", "send"],
   ["Esc", "interrupt"],
+  ["Tab / →", "take the suggested next prompt (Esc dismisses it)"],
   ["Ctrl+S", "stash prompt"],
   ["Ctrl+C", "clear prompt (twice: quit)"],
   ["Ctrl+D", "quit (detach)"],

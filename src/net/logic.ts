@@ -884,3 +884,22 @@ export function supportsNativeGoals(
   const session = projection?.providerSessions.findLast((item) => item.providerInstanceId === instanceId);
   return session?.capabilities.turns.supportsNativeGoals === true;
 }
+
+/**
+ * The predicted next prompt to offer, while the run that produced it is the
+ * thread's latest and completed (upstream client-runtime
+ * `offeredPromptSuggestion`). A run cancelled before it started (a queued
+ * message withdrawn) doesn't count: the last run that started stands.
+ */
+export function offeredPromptSuggestion(
+  suggestion: { readonly runId: string; readonly text: string } | null | undefined,
+  runs: ReadonlyArray<{ readonly id: string; readonly status: string; readonly startedAt: unknown }> | undefined,
+): string | undefined {
+  if (!suggestion || !runs) return undefined;
+  const latest = runs.at(-1);
+  const run =
+    latest?.status === "cancelled" && latest.startedAt === null
+      ? runs.findLast((candidate) => candidate.startedAt !== null)
+      : latest;
+  return run?.id === suggestion.runId && run.status === "completed" ? suggestion.text : undefined;
+}

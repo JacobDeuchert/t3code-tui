@@ -164,6 +164,11 @@ export interface NetEvents {
    * thread's workspace. Empty until loaded and for providers without skills.
    */
   onSkills?: (skills: readonly SkillInfo[]) => void;
+  /**
+   * The provider's predicted next prompt after the latest completed turn;
+   * undefined when there is none (off, unsupported, or a newer turn started).
+   */
+  onPromptSuggestion?: (text: string | undefined) => void;
   /** The oldest request waiting on the user; undefined once none is pending. */
   onPendingRequest: (request: PendingRequest | undefined) => void;
   /**

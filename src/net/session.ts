@@ -65,6 +65,7 @@ import {
   withOption,
   type SelectionInput,
   planVisit,
+  offeredPromptSuggestion,
 } from "./logic.js";
 import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import { PersistChatAttachmentsResult } from "../../vendor/t3code/contracts/chatAttachment.js";
@@ -258,6 +259,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let activeCommands: Commands | undefined;
   let activeSubscribeThread: ((id: ThreadId) => void) | undefined;
   let activeThreadFiber: Fiber.Fiber<void, unknown> | undefined;
+  /** The server's predicted next prompt for the thread (unpersisted, upstream "Suggest next prompt"). */
+  let suggestionFiber: Fiber.Fiber<void, unknown> | undefined;
+  let suggestion: { readonly runId: string; readonly text: string } | null = null;
+  let lastSuggestion: string | undefined;
   let shellSnapshot: OrchestrationV2ShellSnapshot | undefined;
   let projection: OrchestrationV2ThreadProjection | undefined;
   let project: OrchestrationProjectShell | undefined;
@@ -576,6 +581,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     lastSideId = undefined;
     activeThreadFiber?.interruptUnsafe();
     activeThreadFiber = undefined;
+    stopSuggestion();
     projection = undefined;
     threadSequence = undefined;
     ownMessageIds.clear();
@@ -748,6 +754,21 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     }
   };
 
+  /** Offer the suggestion only while the run that produced it is the latest, completed one. */
+  const emitSuggestion = () => {
+    const text = offeredPromptSuggestion(suggestion, projection?.runs);
+    if (text === lastSuggestion) return;
+    lastSuggestion = text;
+    events.onPromptSuggestion?.(text);
+  };
+
+  const stopSuggestion = () => {
+    suggestionFiber?.interruptUnsafe();
+    suggestionFiber = undefined;
+    suggestion = null;
+    emitSuggestion();
+  };
+
   const handleThreadItem = (item: OrchestrationV2ThreadStreamItem) => {
     if (item.kind === "synchronized") return;
     if (item.kind === "unknown-event") {
@@ -766,6 +787,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       emitPendingRequest();
       emitSubagents();
       emitGoal();
+      emitSuggestion();
       return;
     }
     if (threadSequence !== undefined && item.sequence <= threadSequence) return;
@@ -785,6 +807,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     if (event.type === "subagent.updated" || event.type.startsWith("run.")) emitSubagents();
     // The goal moves with provider-thread updates and the thread's active provider thread.
     emitGoal();
+    if (event.type.startsWith("run.")) emitSuggestion();
   };
 
   /** Render the thread's rows from its projection (snapshot, or back from a subagent view). */
@@ -993,6 +1016,23 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
                 }
               }),
             ),
+          ),
+        );
+        suggestionFiber?.interruptUnsafe();
+        suggestionFiber = undefined;
+        // Off in the server's settings, or a server older than the method: no suggestions.
+        if (config?.settings?.promptSuggestionsEnabled !== true) return;
+        suggestionFiber = Effect.runFork(
+          client["orchestration.subscribePromptSuggestion"]({ threadId: id }).pipe(
+            Stream.runForEach((next) =>
+              Effect.sync(() => {
+                if (threadId !== id) return;
+                suggestion = next;
+                emitSuggestion();
+              }),
+            ),
+            // A failed prediction stream only loses suggestions; the thread's own stream reconnects.
+            Effect.ignoreCause,
           ),
         );
       };
@@ -1733,6 +1773,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       activeSubscribeThread = undefined;
       activeSubscribeView = undefined;
       activeThreadFiber?.interruptUnsafe();
+      suggestionFiber?.interruptUnsafe();
       viewFiber?.interruptUnsafe();
       sideFiber?.interruptUnsafe();
       activeSubscribeSide = undefined;

@@ -1,5 +1,8 @@
 import { Editor } from "@earendil-works/pi-tui";
 import { SKILL_COLOR } from "./theme.js";
+import { withGhostText } from "./suggestion.js";
+
+const dimGhost = (text: string) => `\x1b[2m${text}\x1b[22m`;
 
 /**
  * A `$name` skill mention as upstream's composer and server read it
@@ -56,16 +59,35 @@ const ESCAPE_GLOBAL = new RegExp(ESCAPE.source, "g");
 /** Marks the border lines while rendering, so only the text lines between them are colored. */
 const BORDER_MARK = "\u0000";
 
-/** The prompt editor, with known skill mentions (`$name`) in their own color. */
+/**
+ * The prompt editor, with known skill mentions (`$name`) in their own color
+ * and, while empty, the suggested next prompt dimmed after the cursor.
+ */
 export class SkillEditor extends Editor {
   private skillNames: ReadonlySet<string> = new Set();
+  private ghost: string | undefined;
+
+  /** Text shown dimmed while the prompt is empty; undefined shows nothing. */
+  setGhostText(text: string | undefined): void {
+    if (text === this.ghost) return;
+    this.ghost = text;
+    this.invalidate();
+  }
+
+  override render(width: number): string[] {
+    const lines = this.renderSkills(width);
+    const ghost = this.ghost;
+    if (ghost === undefined || this.getText().length > 0 || this.isShowingAutocomplete()) return lines;
+    // The first text line follows the top border.
+    return lines.map((line, index) => (index === 1 ? withGhostText(line, ghost, dimGhost) : line));
+  }
 
   setSkillNames(names: Iterable<string>): void {
     this.skillNames = new Set(names);
     this.invalidate();
   }
 
-  override render(width: number): string[] {
+  private renderSkills(width: number): string[] {
     if (this.skillNames.size === 0) return super.render(width);
     const borderColor = this.borderColor;
     this.borderColor = (text) => BORDER_MARK + borderColor(text);
