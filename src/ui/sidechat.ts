@@ -19,7 +19,7 @@ import type {
 import { ApprovalPrompt } from "./approval.js";
 import { QuestionPrompt } from "./question.js";
 import { formatDuration } from "./subagents.js";
-import { colors, dim, editorTheme, formatActivity, italic, markdownTheme } from "./theme.js";
+import { bold, colors, dim, editorTheme, formatActivity, italic, markdownTheme } from "./theme.js";
 
 /** Share of the terminal the window may cover; the main thread stays visible above. */
 const HEIGHT_SHARE = 0.6;
@@ -104,7 +104,7 @@ export class SideChatPanel implements Component, Focusable {
 
   addUserMessage(text: string): void {
     this.scroll = 0;
-    this.addBlock(new Text(colors.user("❯ ") + text, 0, 0));
+    this.addBlock(new Text(bold("❯ ") + text, 0, 0, colors.promptBackground));
   }
 
   apply(event: SideChatEvent): void {

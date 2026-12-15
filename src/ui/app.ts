@@ -527,7 +527,7 @@ export class App {
   }
 
   addUserMessage(text: string): void {
-    this.addBlock(new Text(colors.user("❯ ") + text, 0, 1));
+    this.addBlock(new Text(bold("❯ ") + text, 0, 1, colors.promptBackground));
   }
 
   /**

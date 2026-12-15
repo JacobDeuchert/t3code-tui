@@ -14,6 +14,7 @@ export const SKILL_COLOR = "\x1b[38;5;176m";
 export const colors = {
   accent: fg(75),
   user: fg(114),
+  promptBackground: wrap("48;5;24;38;5;231", "39;49"),
   activity: fg(245),
   error: fg(203),
   warn: fg(179),
