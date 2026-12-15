@@ -61,25 +61,28 @@ const BORDER_MARK = "\u0000";
 
 /**
  * The prompt editor, with known skill mentions (`$name`) in their own color
- * and, while empty, the suggested next prompt dimmed after the cursor.
+ * and, while blank, the suggested next prompt dimmed after the cursor.
  */
 export class SkillEditor extends Editor {
   private skillNames: ReadonlySet<string> = new Set();
   private ghost: string | undefined;
 
-  /** Text shown dimmed while the prompt is empty; undefined shows nothing. */
+  /** Text shown dimmed while the prompt is blank; undefined shows nothing. */
   setGhostText(text: string | undefined): void {
     if (text === this.ghost) return;
     this.ghost = text;
     this.invalidate();
   }
 
+  canShowGhostText(): boolean {
+    return this.getText().trim() === "" && !this.isShowingAutocomplete();
+  }
+
   override render(width: number): string[] {
     const lines = this.renderSkills(width);
     const ghost = this.ghost;
-    if (ghost === undefined || this.getText().length > 0 || this.isShowingAutocomplete()) return lines;
-    // The first text line follows the top border.
-    return lines.map((line, index) => (index === 1 ? withGhostText(line, ghost, dimGhost) : line));
+    if (ghost === undefined || !this.canShowGhostText()) return lines;
+    return lines.map((line) => withGhostText(line, ghost, dimGhost));
   }
 
   setSkillNames(names: Iterable<string>): void {

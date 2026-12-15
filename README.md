@@ -44,9 +44,10 @@ provider's own invocation (Claude's `/name`). Mentions of known skills are color
 
 When the server's **Settings → Threads → Suggest next prompt** is on (the default), a finished
 turn leaves a predicted next message dimmed in the empty prompt, for providers that predict one
-(Claude, Codex, Pi, ACP agents). `Tab` or `→` takes it into the prompt to send or edit, `Esc`
-dismisses it. It disappears as soon as a new turn starts and isn't offered while a subagent is
-viewed. Servers without the feature never show one.
+(Claude, Codex, Pi, ACP agents). Whitespace and `Esc` leave the suggestion visible.
+`Tab` or `→` replaces any whitespace with the suggestion so you can edit or send it.
+It disappears when a new turn starts and isn't offered while viewing a subagent.
+Servers without the feature never show one.
 
 ## Subagents
 

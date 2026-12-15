@@ -167,7 +167,7 @@ export class App {
   private heldTypo: string | undefined;
   /** The server's predicted next prompt; offered on an empty prompt until accepted or dismissed. */
   private promptSuggestion: string | undefined;
-  private dismissedSuggestion: string | undefined;
+  private acceptedSuggestion: string | undefined;
   private goalLine = new Text("");
   /** Spinner above the input while a turn runs; replaces the status-line state. */
   private spinner: Loader | undefined;
@@ -292,10 +292,10 @@ export class App {
     this.renderSuggestion();
   }
 
-  /** The suggestion Tab would take now: not dismissed, and the prompt goes to the main thread. */
+  /** The suggestion Tab would take now: not yet accepted, and the prompt goes to the main thread. */
   private offeredSuggestion(): string | undefined {
     const text = this.promptSuggestion;
-    if (text === undefined || text === this.dismissedSuggestion) return undefined;
+    if (text === undefined || text === this.acceptedSuggestion) return undefined;
     if (this.subagents.getViewing() !== undefined) return undefined;
     return text;
   }
@@ -305,16 +305,14 @@ export class App {
     this.tui.requestRender();
   }
 
-  /** Tab or → takes the suggestion into an empty prompt, Esc dismisses it. */
+  /** Tab or → replaces a blank prompt with the suggestion. */
   private suggestionInput(data: string): { consume: true } | undefined {
     const text = this.offeredSuggestion();
     if (text === undefined || this.input !== this.editor) return undefined;
-    if (this.editor.getText().length > 0 || this.editor.isShowingAutocomplete()) return undefined;
-    const accept = matchesKey(data, "tab") || matchesKey(data, "right");
-    if (!accept && !matchesKey(data, "escape")) return undefined;
-    if (accept) this.editor.setText(text);
-    // Either way it's used up; a cleared prompt doesn't bring it back.
-    this.dismissedSuggestion = text;
+    if (!matchesKey(data, "tab") && !matchesKey(data, "right")) return undefined;
+    if (!this.editor.canShowGhostText()) return undefined;
+    this.editor.setText(text);
+    this.acceptedSuggestion = text;
     this.renderSuggestion();
     return { consume: true };
   }
