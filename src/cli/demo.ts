@@ -1,6 +1,6 @@
 import { App } from "../ui/app.js";
 import { helpInfo } from "../ui/help.js";
-import type { SubagentInfo } from "../net/types.js";
+import type { SideChatEvent, SubagentInfo } from "../net/types.js";
 import { matchEffort } from "../net/logic.js";
 
 const REPLY = `# Demo response
@@ -64,26 +64,35 @@ export function runDemo(): void {
     }, 9000);
   };
   let sideTimer: NodeJS.Timeout | undefined;
+  const sideLog: SideChatEvent[] = [];
+  const emitSide = (event: SideChatEvent): void => {
+    sideLog.push(event);
+    app.sideChatEvent(event);
+    if (event.type === "state") {
+      app.setSideStatus({ title: "Side chat", model: "demo", state: event.runningSince ? "running" : "ready" }, 0, 0);
+    }
+  };
   const stopSide = (): void => {
     if (sideTimer) clearInterval(sideTimer);
     sideTimer = undefined;
-    app.sideChatEvent({ type: "state", runningSince: undefined });
+    emitSide({ type: "state", runningSince: undefined });
   };
   /** Fake side chat turn: one lookup, then a streamed answer long enough to scroll. */
   const sideReply = (question: string): void => {
     if (sideTimer) stopSide();
     const messageId = `side-${nextMessageId++}`;
-    app.sideChatEvent({ type: "state", runningSince: new Date().toISOString() });
-    app.sideChatEvent({ type: "activity", key: `${messageId}-grep`, line: "Grep · exportDialog", tone: "tool" });
+    sideLog.push({ type: "user", messageId: `${messageId}-prompt`, text: question });
+    emitSide({ type: "state", runningSince: new Date().toISOString() });
+    emitSide({ type: "activity", key: `${messageId}-grep`, line: "Grep · exportDialog", tone: "tool" });
     const answer = [
       `(demo side chat) About “${question}”: the main thread keeps working underneath while this answers.`,
       "",
-      ...Array.from({ length: 12 }, (_, i) => `${i + 1}. A line of the side answer, so PgUp/PgDn have something to scroll.`),
+      ...Array.from({ length: 12 }, (_, i) => `${i + 1}. A line of the side answer, so Ctrl+↑/↓ have something to scroll.`),
     ].join("\n");
     let offset = 0;
     sideTimer = setInterval(() => {
       offset = Math.min(answer.length, offset + 24);
-      app.sideChatEvent({ type: "assistant", messageId, text: answer.slice(0, offset) });
+      emitSide({ type: "assistant", messageId, text: answer.slice(0, offset) });
       if (offset >= answer.length) stopSide();
     }, 40);
   };
@@ -91,7 +100,7 @@ export function runDemo(): void {
     sideChat: {
       onSubmit: (text) => sideReply(text),
       onInterrupt: () => stopSide(),
-      onClose: () => stopSide(),
+      onClose: () => undefined,
       onApprovalDecision: () => undefined,
       onQuestionAnswer: () => undefined,
       onQuestionDismiss: () => undefined,
@@ -288,7 +297,12 @@ export function runDemo(): void {
     onCommand: ({ name, arg }) => {
       if (name === "side" || name === "btw") {
         app.openSideChat(arg);
-        if (arg !== undefined) sideReply(arg);
+        if (arg !== undefined) {
+          sideLog.length = 0;
+          sideReply(arg);
+        } else {
+          for (const event of sideLog) app.sideChatEvent(event);
+        }
         return;
       }
       if (name === "effort") {

@@ -10,6 +10,7 @@ import {
   type SelectItem,
   Text,
   TuiMainScreen,
+  truncateToWidth,
 } from "@earendil-works/pi-tui";
 import type { BrowserTab } from "../net/types.js";
 import { bold, colors, dim, editorTheme, formatActivity, markdownTheme } from "./theme.js";
@@ -50,7 +51,7 @@ import { SkillEditor } from "./skills.js";
 import { copyWithClipboardTool, osc52 } from "./clipboard.js";
 import { formatWake, type SnoozeOption, snoozePresets } from "./snooze.js";
 import { formatDuration as formatElapsed, SubagentPanel } from "./subagents.js";
-import { type SideChatHandlers, SideChatPanel } from "./sidechat.js";
+import { type SideChatHandlers, SideChatPanel, formatSideStatus } from "./sidechat.js";
 
 export type SessionState =
   | "connecting"
@@ -137,6 +138,11 @@ export class App {
   private tui: TuiMainScreen;
   private browserTabs: readonly BrowserTab[] = [];
   private statusLine = new Text("");
+  private sideStatus = "";
+  private readonly sideLine: Component = {
+    invalidate: () => {},
+    render: (width) => this.sideStatus && !this.side ? [truncateToWidth(this.sideStatus, width)] : [],
+  };
   private editor: SkillEditor;
   private completion = new SlashCommandProvider();
   /** What sits above the status line: the prompt editor, or a picker. */
@@ -238,6 +244,7 @@ export class App {
     this.input = this.editor;
     this.tui.addChild(this.editor);
     this.tui.addChild(this.statusLine);
+    this.tui.addChild(this.sideLine);
     this.tui.setFocus(this.editor);
     this.tui.addInputListener((data) => this.onGlobalInput(data));
     this.renderStatus();
@@ -369,6 +376,11 @@ export class App {
       this.updateMainNotice();
     }
     if (question !== undefined) this.side.panel.addUserMessage(question);
+  }
+
+  setSideStatus(last: Pick<ThreadCandidate, "state" | "title" | "model"> | undefined, running: number, blocked: number): void {
+    this.sideStatus = formatSideStatus(last, running, blocked);
+    this.tui.requestRender();
   }
 
   sideChatEvent(event: SideChatEvent): void {
@@ -878,6 +890,7 @@ export class App {
     this.tui.removeChild(this.goalLine);
     this.tui.removeChild(this.input);
     this.tui.removeChild(this.statusLine);
+    this.tui.removeChild(this.sideLine);
     this.tui.removeChild(this.subagents);
   }
 
@@ -889,6 +902,7 @@ export class App {
     if (this.goal) this.tui.addChild(this.goalLine);
     this.tui.addChild(this.input);
     this.tui.addChild(this.statusLine);
+    this.tui.addChild(this.sideLine);
     if (this.subagents.isVisible()) this.tui.addChild(this.subagents);
     this.tui.requestRender();
   }
@@ -1084,25 +1098,21 @@ export class App {
   }
 
   /**
-   * Keys while the side chat window is open: Esc interrupts its turn, else
-   * closes it; Ctrl+C clears its prompt, else closes it. The rest is the window's.
+   * Esc detaches without interrupting. Requests keep their own Esc bindings.
+   * Ctrl+C clears a draft first, then interrupts a running turn.
    */
   private sideChatInput(panel: SideChatPanel, data: string): { consume: true } | undefined {
-    if (matchesKey(data, "escape")) {
-      if (panel.showsRequest()) return undefined;
-      if (panel.isRunning()) this.handlers.sideChat.onInterrupt();
-      else this.closeSideChat();
-      return { consume: true };
-    }
-    if (matchesKey(data, "ctrl+c")) {
-      if (panel.editor.getText().length > 0) {
+    const action = panel.windowAction(data);
+    if (action) {
+      if (action === "close") this.closeSideChat();
+      else if (action === "interrupt") this.handlers.sideChat.onInterrupt();
+      else {
         panel.editor.setText("");
         this.tui.requestRender();
-      } else {
-        this.closeSideChat();
       }
       return { consume: true };
     }
+    if (matchesKey(data, "escape")) return undefined;
     for (const [key, actionId] of this.keyActions) {
       if (matchesKey(data, key)) {
         this.handlers.onKeyAction?.(actionId);

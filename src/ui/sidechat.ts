@@ -15,11 +15,40 @@ import type {
   PendingRequest,
   QuestionAnswers,
   SideChatEvent,
+  ThreadCandidate,
 } from "../net/types.js";
 import { ApprovalPrompt } from "./approval.js";
 import { QuestionPrompt } from "./question.js";
 import { formatDuration } from "./subagents.js";
 import { bold, colors, dim, editorTheme, formatActivity, italic, markdownTheme } from "./theme.js";
+
+/** Other active chats are reachable through the picker, not necessarily /side. */
+export function formatSideStatus(
+  last: Pick<ThreadCandidate, "state" | "title" | "model"> | undefined,
+  running: number,
+  blocked: number,
+): string {
+  const parts: string[] = [];
+  if (last) {
+    const state = {
+      running: colors.accent("working"),
+      blocked: colors.warn("needs input"),
+      ready: "ready",
+      error: colors.error("failed"),
+      disconnected: dim("disconnected"),
+    }[last.state];
+    parts.push(`/side ${state}`);
+  }
+  if (running || blocked) {
+    const counts = [blocked && colors.warn(`${blocked} waiting`), running && `${running} working`];
+    parts.push(`/side-resume ${counts.filter(Boolean).join(", ")}`);
+  }
+  if (last) {
+    if (last.title && last.title !== "Side chat") parts.push(last.title.replace(/\s+/g, " "));
+    if (last.model) parts.push(dim(last.model));
+  }
+  return parts.join(dim("  ·  "));
+}
 
 /** Share of the terminal the window may cover; the main thread stays visible above. */
 const HEIGHT_SHARE = 0.6;
@@ -94,6 +123,14 @@ export class SideChatPanel implements Component, Focusable {
   /** An approval or question has the keys (Esc answers it, not the window). */
   showsRequest(): boolean {
     return this.input !== this.editor;
+  }
+
+  windowAction(data: string): "close" | "clear" | "interrupt" | undefined {
+    if (matchesKey(data, "escape")) return this.showsRequest() ? undefined : "close";
+    if (!matchesKey(data, "ctrl+c")) return undefined;
+    if (this.showsRequest()) return "close";
+    if (this.editor.getText().length > 0) return "clear";
+    return this.isRunning() ? "interrupt" : "close";
   }
 
   setMainNotice(text: string | undefined): void {
@@ -208,9 +245,11 @@ export class SideChatPanel implements Component, Focusable {
   private footer(width: number): string[] {
     const lines: string[] = [];
     if (this.mainNotice) lines.push(truncateToWidth(colors.warn(this.mainNotice), width));
-    if (this.runningSince !== undefined) {
+    if (this.showsRequest()) {
+      lines.push(truncateToWidth(dim("Ctrl+C return to main without answering"), width));
+    } else if (this.runningSince !== undefined) {
       const elapsed = formatDuration(Date.now() - this.runningSince);
-      lines.push(truncateToWidth(colors.accent("Working… ") + dim(`(${elapsed} · esc to interrupt)`), width));
+      lines.push(truncateToWidth(colors.accent("Working… ") + dim(`(${elapsed}) · Esc return to main · Ctrl+C interrupt`), width));
     } else if (this.input === this.editor) {
       lines.push(truncateToWidth(dim("Esc close · Ctrl+↑/↓ scroll"), width));
     }

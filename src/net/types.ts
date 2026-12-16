@@ -196,6 +196,8 @@ export interface NetEvents {
   onError: (text: string) => void;
   /** Something happened in the open side chat (`Session.startSideChat`). */
   onSideChat: (event: SideChatEvent) => void;
+  /** Shell updates continue after the side window closes. */
+  onSideStatus?: (last: ThreadCandidate | undefined, running: number, blocked: number) => void;
 }
 
 /** A provider skill offered in the prompt's completion. */

@@ -69,10 +69,12 @@ supports it.
 `/side <question>` (or `/btw <question>`) asks a side question without touching the thread: the
 server starts a hidden side chat that knows the thread's context, and its answer shows in a window
 floating over the bottom of the screen while the main thread keeps working above it. The window has
-its own prompt for follow-ups; `PgUp`/`PgDn` scroll it, `Esc` interrupts its turn (or closes the
-window when idle), `Ctrl+C` clears its prompt (or closes it). The side chat's approvals and
-questions are answered in the window. Closing leaves the side chat on the server; `/side` alone reopens the
-last one, `/side-resume` picks from all of the thread's side chats. Needs a server with side chat support and a thread with at least one message.
+its own prompt for follow-ups; `Ctrl+↑/↓` scrolls it. `Esc` returns to main without stopping the
+side chat. A second status line shows when it’s working, needs input, or is ready. `/side` reopens
+the last chat; `/side-resume` picks from all of this thread’s side chats.
+`Ctrl+C` clears a draft first, otherwise interrupts a running turn or closes an idle window.
+During approvals and questions, `Esc` keeps the prompt’s own action; use `Ctrl+C` to return
+to main without answering. Needs a server with side chat support and a thread with at least one message.
 
 ## Forking
 

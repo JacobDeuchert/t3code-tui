@@ -499,7 +499,29 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       });
   };
 
+  let lastSideStatus = "";
+  const emitSideStatus = () => {
+    if (!events.onSideStatus || !threadId || !config) return;
+    let running = 0;
+    let blocked = 0;
+    let last;
+    for (const thread of sideChatsOf(shellSnapshot?.threads ?? [], threadId)) {
+      if (thread.id === lastSideId) {
+        last = toCandidate(thread, config);
+        continue;
+      }
+      const { state } = deriveThreadState(thread);
+      if (state === "running") running++;
+      if (state === "blocked") blocked++;
+    }
+    const key = JSON.stringify([last, running, blocked]);
+    if (key === lastSideStatus) return;
+    lastSideStatus = key;
+    events.onSideStatus(last, running, blocked);
+  };
+
   const emitShellState = () => {
+    emitSideStatus();
     emitModel();
     // A child thread may have switched models; its row shows the current one.
     emitSubagents();
@@ -581,6 +603,8 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     stopView();
     stopSide();
     lastSideId = undefined;
+    lastSideStatus = "";
+    events.onSideStatus?.(undefined, 0, 0);
     watchTabs?.();
     activeThreadFiber?.interruptUnsafe();
     activeThreadFiber = undefined;
@@ -1255,9 +1279,14 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
 
   /** Side chat failures belong in its window, not the main thread's state. */
   const enqueueSide = (work: () => Promise<void>) => {
+    const target = sideId;
     commandTail = commandTail
       .then(work, work)
-      .catch((error: unknown) => events.onSideChat({ type: "error", text: errorMessage(error) }));
+      .catch((error: unknown) => {
+        const text = errorMessage(error);
+        if (target && target === sideId) events.onSideChat({ type: "error", text });
+        else events.onNote(`side chat: ${text}`);
+      });
   };
 
   /** Send a prompt to side chat `target`; it starts right away, or queues behind a running turn. */
@@ -1797,7 +1826,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         });
       });
     },
-    closeSideChat: () => stopSide(),
+    closeSideChat: () => {
+      stopSide();
+      emitSideStatus();
+    },
     viewingChanged: () => trackVisit(),
     close: async () => {
       closed = true;

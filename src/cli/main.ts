@@ -648,6 +648,7 @@ export async function main(): Promise<void> {
         onNote: (text) => app.addNote(text),
         onWaitingForServer: (retryAt) => app.waitForServer(serverUrl, retryAt),
         onSideChat: (event) => app.sideChatEvent(event),
+        onSideStatus: (last, running, blocked) => app.setSideStatus(last, running, blocked),
         onError: (text) => {
           app.setState("error");
           reportToHerdr("idle");

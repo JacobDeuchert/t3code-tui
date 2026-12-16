@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type TUI, visibleWidth } from "@earendil-works/pi-tui";
-import { SideChatPanel } from "./sidechat.js";
+import { formatSideStatus, SideChatPanel } from "./sidechat.js";
 
 const strip = (line: string) => line.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -16,6 +16,29 @@ function makePanel(rows = 30) {
   });
   return { panel, submitted };
 }
+
+test("Esc backgrounds a running chat; Ctrl+C clears drafts before interrupting", () => {
+  const { panel } = makePanel();
+  assert.equal(panel.windowAction("\x1b"), "close");
+  panel.apply({ type: "state", runningSince: "" });
+  try {
+    assert.equal(panel.windowAction("\x1b"), "close");
+    assert.equal(panel.windowAction("\x03"), "interrupt");
+    panel.editor.setText("draft");
+    assert.equal(panel.windowAction("\x03"), "clear");
+    assert.match(panel.render(80).map(strip).join("\n"), /Esc return to main · Ctrl\+C interrupt/);
+  } finally {
+    panel.dispose();
+  }
+});
+
+test("status distinguishes the last chat from other active chats", () => {
+  const chat = { title: "Check tests", model: "demo" };
+  assert.equal(formatSideStatus(undefined, 0, 0), "");
+  assert.match(strip(formatSideStatus({ ...chat, state: "running" }, 0, 0)), /\/side working.*Check tests.*demo/);
+  assert.match(strip(formatSideStatus({ ...chat, state: "blocked" }, 0, 0)), /\/side needs input/);
+  assert.match(strip(formatSideStatus({ ...chat, state: "ready" }, 2, 1)), /\/side ready.*\/side-resume 1 waiting, 2 working/);
+});
 
 const longAnswer = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n\n");
 
@@ -84,6 +107,8 @@ test("an approval takes over the window's prompt until answered", () => {
     },
   });
   assert.ok(panel.showsRequest());
+  assert.equal(panel.windowAction("\x1b"), undefined);
+  assert.equal(panel.windowAction("\x03"), "close");
   panel.handleInput("1");
   assert.deepEqual(decisions, ["accept"]);
   assert.ok(!panel.showsRequest());
