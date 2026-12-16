@@ -74,13 +74,21 @@ export async function loadImageFile(file: string): Promise<PromptImage> {
   return toPromptImage(path.basename(file), await readFile(file));
 }
 
-function run(cmd: string, args: string[]): Promise<Buffer> {
+function run(cmd: string, args: string[], listing = false): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
       cmd,
       args,
       { encoding: "buffer", maxBuffer: 2 * MAX_IMAGE_BYTES, timeout: 3000 },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      (error, stdout, stderr) => {
+        // The VM bridge exits silently with status 1 for an empty clipboard.
+        const reason = stderr.toString().trim();
+        if (listing && error?.code === 1 && (!reason || /nothing is copied|target TARGETS not available/i.test(reason))) {
+          return resolve(Buffer.alloc(0));
+        }
+        if (error) reject(error);
+        else resolve(stdout);
+      },
     );
   });
 }
@@ -89,32 +97,36 @@ const isMissingCommand = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 
 /**
- * The image on this host's clipboard (Wayland or X11), or undefined when it
- * holds none. Throws when there is no clipboard tool to ask, e.g. over SSH.
+ * Prefer images over plain text. An empty terminal paste only probes for
+ * images: the terminal may be reading a different clipboard over SSH.
  *
  * `wl-paste` is tried even without WAYLAND_DISPLAY: a VM may ship a stand-in
  * that serves the host's clipboard from a shared file. Stick to the flags
  * that stand-in understands (`-l`, `--type`, `-n`).
  */
-export async function readClipboardImage(): Promise<PromptImage | undefined> {
+export async function readClipboard({ imageOnly = false } = {}): Promise<PromptImage | string | undefined> {
   let list: () => Promise<Buffer>;
   let read: (type: string) => Promise<Buffer>;
   if (process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-    list = () => run("xclip", ["-selection", "clipboard", "-t", "TARGETS", "-o"]);
+    list = () => run("xclip", ["-selection", "clipboard", "-t", "TARGETS", "-o"], true);
     read = (type) => run("xclip", ["-selection", "clipboard", "-t", type, "-o"]);
   } else {
-    list = () => run("wl-paste", ["--list-types"]);
+    list = () => run("wl-paste", ["--list-types"], true);
     read = (type) => run("wl-paste", ["--no-newline", "--type", type]);
   }
-  // A non-zero exit means "nothing to offer"; only a missing tool is an error.
   const listed = await list().catch((error: unknown) => {
     if (isMissingCommand(error)) {
-      throw new Error("no clipboard tool here — over SSH, attach via `herdr --remote` or paste an image path");
+      throw new Error("no clipboard tool here — use Ctrl+Shift+V for text or paste an image path");
     }
-    return Buffer.alloc(0);
+    throw error;
   });
   const types = listed.toString("utf8").split(/\r?\n/);
   const type = CLIPBOARD_IMAGE_TYPES.find((candidate) => types.includes(candidate));
-  if (!type) return undefined;
-  return toPromptImage(`clipboard.${type.slice("image/".length)}`, await read(type));
+  if (type) return toPromptImage(`clipboard.${type.slice("image/".length)}`, await read(type));
+  if (imageOnly) return undefined;
+
+  const textType = types.find((t) => /^text\/plain;\s*charset=utf-8$/i.test(t))
+    ?? ["UTF8_STRING", "text/plain", "STRING"].find((t) => types.includes(t));
+  if (!textType) return undefined;
+  return (await read(textType)).toString(textType === "STRING" ? "latin1" : "utf8") || undefined;
 }

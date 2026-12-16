@@ -84,9 +84,11 @@ fork's `pane.run_command` with `workspace_id`); elsewhere the TUI prints that co
 ## Images
 
 Pasting the path of a PNG/JPEG/GIF/WebP file (≤10 MiB) attaches it as `[Image #n]`;
-delete the marker to drop it. `Ctrl+Shift+V` (your terminal's paste) or `Ctrl+V`
-attaches the image on the clipboard, read via `wl-paste` (or `xclip` on X11); a VM
-can ship a stand-in `wl-paste` that serves the host's clipboard. Over SSH, attach with `herdr --remote <host>` from your machine: herdr's
+delete the marker to drop it. `Ctrl+V` attaches a clipboard image if available,
+otherwise it pastes plain text. It reads via `wl-paste` (or `xclip` on X11) on
+the machine running the TUI. Use `Ctrl+Shift+V` for your terminal's own paste,
+especially over SSH or when a VM clipboard bridge only shares images.
+Over SSH, attach with `herdr --remote <host>` from your machine: herdr's
 `Ctrl+V` then copies the clipboard image to the host and pastes its path, which the
 TUI picks up. (Plain `ssh` + `herdr` on the host can't reach your clipboard.)
 

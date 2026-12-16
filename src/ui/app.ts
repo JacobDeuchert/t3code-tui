@@ -37,7 +37,7 @@ import { applyTerminalCapabilities } from "./terminal-caps.js";
 import { ApprovalPrompt } from "./approval.js";
 import { QuestionPrompt } from "./question.js";
 import { SecretPrompt } from "./secret.js";
-import { imagePathFromPaste, loadImageFile, readClipboardImage } from "./images.js";
+import { imagePathFromPaste, loadImageFile, readClipboard } from "./images.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
 import {
   type CompletableSkill,
@@ -1020,9 +1020,21 @@ export class App {
     );
   }
 
-  private pasteClipboardImage(): void {
-    readClipboardImage().then(
-      (image) => (image ? this.attachImage(image) : this.addNote("no image on the clipboard")),
+  private pasteClipboard({ imageOnly = false } = {}): void {
+    readClipboard({ imageOnly }).then(
+      (content) => {
+        if (!content || this.input !== this.editor || this.side) return;
+        if (typeof content !== "string") {
+          this.attachImage(content);
+          return;
+        }
+        const file = imagePathFromPaste(content);
+        if (file) return this.pasteImageFile(file, content);
+        // An embedded paste terminator must never turn clipboard text into keystrokes.
+        const text = content.replaceAll("\x1b", "");
+        this.editor.handleInput(PASTE_START + text + PASTE_END);
+        this.tui.requestRender();
+      },
       (error: unknown) => this.addNote(error instanceof Error ? error.message : String(error)),
     );
   }
@@ -1114,7 +1126,7 @@ export class App {
       // The terminal's own paste (Ctrl+Shift+V) sends an empty paste when the
       // clipboard holds only an image; fetch that image ourselves.
       if (text.length === 0) {
-        this.pasteClipboardImage();
+        this.pasteClipboard({ imageOnly: true });
         return { consume: true };
       }
       const file = imagePathFromPaste(text);
@@ -1124,7 +1136,7 @@ export class App {
       }
     }
     if ((matchesKey(data, "ctrl+v") || matchesKey(data, "ctrl+shift+v")) && this.input === this.editor) {
-      this.pasteClipboardImage();
+      this.pasteClipboard();
       return { consume: true };
     }
     const subagentKey = this.subagentInput(data);
