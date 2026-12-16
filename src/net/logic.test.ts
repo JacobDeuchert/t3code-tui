@@ -165,6 +165,7 @@ test("latestThreadForProject skips archived/deleted threads and other projects",
     deletedAt: null,
     latestUserMessageAt: null,
     updatedAt: at("2026-10-01T00:00:00.000Z"),
+    lineage: {},
     ...overrides,
   });
   const threads = [
@@ -186,9 +187,11 @@ test("threadsForProject sorts most recent first; findThreadById takes unique pre
     deletedAt: null,
     latestUserMessageAt: null,
     updatedAt: at(updated),
+    lineage: {},
     ...overrides,
   });
   const threads = [
+    thread("side", "2026-10-06T00:00:00.000Z", { lineage: { sideChat: true, parentThreadId: "aa11" } }),
     thread("aa11", "2026-10-01T00:00:00.000Z"),
     thread("aa22", "2026-10-03T00:00:00.000Z"),
     thread("bb33", "2026-10-02T00:00:00.000Z"),

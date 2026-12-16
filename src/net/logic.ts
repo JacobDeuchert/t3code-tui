@@ -290,7 +290,7 @@ export function summarizeBackgroundWork(
 
 type LatestThreadInput = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "archivedAt" | "deletedAt" | "latestUserMessageAt" | "updatedAt"
+  "id" | "projectId" | "lineage" | "archivedAt" | "deletedAt" | "latestUserMessageAt" | "updatedAt"
 >;
 
 /** Upstream threadSort "updated_at" rule: latest user message, else updatedAt/createdAt. */
@@ -298,7 +298,7 @@ export function threadActivityMs(thread: LatestThreadInput): number {
   return DateTime.toEpochMillis(thread.latestUserMessageAt ?? thread.updatedAt);
 }
 
-/** Live (not archived/deleted) threads of a project, most recently active first. */
+/** Live project threads excluding side chats, most recently active first. */
 export function threadsForProject<T extends LatestThreadInput>(
   threads: readonly T[],
   projectId: string,
@@ -306,7 +306,10 @@ export function threadsForProject<T extends LatestThreadInput>(
   return threads
     .filter(
       (thread) =>
-        thread.projectId === projectId && thread.archivedAt === null && thread.deletedAt === null,
+        thread.projectId === projectId &&
+        thread.lineage.sideChat !== true &&
+        thread.archivedAt === null &&
+        thread.deletedAt === null,
     )
     .map((thread) => ({ thread, ms: threadActivityMs(thread) }))
     .sort((a, b) => b.ms - a.ms || (a.thread.id < b.thread.id ? 1 : a.thread.id > b.thread.id ? -1 : 0))
@@ -314,7 +317,7 @@ export function threadsForProject<T extends LatestThreadInput>(
 }
 
 /** Side chats of `parentId` (not archived/deleted), most recently active first. */
-export function sideChatsOf<T extends LatestThreadInput & Pick<OrchestrationV2ThreadShell, "lineage">>(
+export function sideChatsOf<T extends LatestThreadInput>(
   threads: readonly T[],
   parentId: string,
 ): T[] {
