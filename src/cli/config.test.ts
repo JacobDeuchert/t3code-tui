@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseDefaultModel, parseFavorites, parsePanelBindings, parsePromptCacheTtls } from "./config.js";
+import {
+  parseDefaultModel,
+  parseFavorites,
+  parsePanelBindings,
+  parsePromptCacheTtls,
+  formatDefaultModel,
+} from "./config.js";
 
 test("panel bindings default placement and label to the manifest/entrypoint", () => {
   const [panel] = parsePanelBindings(
@@ -114,4 +120,11 @@ test("default model comes from [defaultModel], else the first favorite", () => {
     effort: "high",
   });
   assert.equal(parseDefaultModel(`schema = 1\n`, "t"), undefined);
+});
+
+test("a saved default model reads back with its effort and label", () => {
+  const entry = { instanceId: "codex", model: "gpt-5.5", label: 'Codex "fast"', effort: "high" };
+  assert.deepEqual(parseDefaultModel(formatDefaultModel(entry), "t"), entry);
+  const { effort: _, ...noEffort } = entry;
+  assert.deepEqual(parseDefaultModel(formatDefaultModel(noEffort), "t"), noEffort);
 });

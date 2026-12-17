@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -14,6 +14,18 @@ export const CONFIG_PATH = join(CONFIG_DIR, "config.toml");
 export const DEFAULT_SERVER = "http://localhost:3773";
 
 /**
+ * Where `/default-model` keeps its pick. State, not config: config.toml may be
+ * a read-only file managed elsewhere (e.g. a Nix home-manager symlink).
+ */
+export const STATE_DIR = join(
+  process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"),
+  "t3code-tui",
+);
+export const DEFAULT_MODEL_STATE_PATH = join(STATE_DIR, "default-model.toml");
+
+type DefaultModel = ModelChoice & { effort?: string };
+
+/**
  * Optional `[defaultModel]`, the model new threads start with:
  *
  *   schema = 1
@@ -23,10 +35,12 @@ export const DEFAULT_SERVER = "http://localhost:3773";
  *   label = "Claude / Opus 5"   # optional
  *   effort = "high"             # optional, reasoning effort for new prompts
  *
- * Precedence for model selection: flags > this > first `[[favorites]]` entry >
- * project default > server default.
+ * Precedence for model selection: flags > `/default-model` pick > this >
+ * first `[[favorites]]` entry > project default > server default.
  */
-export function loadDefaultModel(): (ModelChoice & { effort?: string }) | undefined {
+export function loadDefaultModel(): DefaultModel | undefined {
+  const picked = loadPickedDefaultModel();
+  if (picked) return picked;
   let raw: string;
   try {
     raw = readFileSync(CONFIG_PATH, "utf8");
@@ -36,27 +50,36 @@ export function loadDefaultModel(): (ModelChoice & { effort?: string }) | undefi
   return parseDefaultModel(raw, CONFIG_PATH);
 }
 
-/** Exported for tests; `loadDefaultModel` is the caller-facing entry point. */
-export function parseDefaultModel(
-  raw: string,
-  source = CONFIG_PATH,
-): (ModelChoice & { effort?: string }) | undefined {
-  let parsed: { defaultModel?: Record<string, unknown> };
+/** The `/default-model` pick; a missing or unreadable state file is no pick. */
+function loadPickedDefaultModel(): DefaultModel | undefined {
   try {
-    parsed = parseToml(raw) as { defaultModel?: Record<string, unknown> };
+    return defaultModelTable(parseToml(readFileSync(DEFAULT_MODEL_STATE_PATH, "utf8")));
+  } catch {
+    return undefined;
+  }
+}
+
+function defaultModelTable(parsed: { defaultModel?: unknown }): DefaultModel | undefined {
+  const entry = parsed.defaultModel as Record<string, unknown> | undefined;
+  if (!entry || typeof entry !== "object") return undefined;
+  const instanceId = typeof entry.instance === "string" ? entry.instance : undefined;
+  const model = typeof entry.model === "string" ? entry.model : undefined;
+  if (!instanceId || !model) return undefined;
+  const label = typeof entry.label === "string" ? entry.label : `${instanceId} / ${model}`;
+  const effort = typeof entry.effort === "string" ? entry.effort : undefined;
+  return { instanceId, model, label, ...(effort ? { effort } : {}) };
+}
+
+/** Exported for tests; `loadDefaultModel` is the caller-facing entry point. */
+export function parseDefaultModel(raw: string, source = CONFIG_PATH): DefaultModel | undefined {
+  let parsed: { defaultModel?: unknown };
+  try {
+    parsed = parseToml(raw) as { defaultModel?: unknown };
   } catch (err) {
     throw new Error(`invalid config at ${source}: ${err instanceof Error ? err.message : err}`);
   }
-  const entry = parsed.defaultModel;
-  if (entry) {
-    const instanceId = typeof entry.instance === "string" ? entry.instance : undefined;
-    const model = typeof entry.model === "string" ? entry.model : undefined;
-    if (instanceId && model) {
-      const label = typeof entry.label === "string" ? entry.label : `${instanceId} / ${model}`;
-      const effort = typeof entry.effort === "string" ? entry.effort : undefined;
-      return { instanceId, model, label, ...(effort ? { effort } : {}) };
-    }
-  }
+  const configured = defaultModelTable(parsed);
+  if (configured) return configured;
   const first = parseFavorites(raw, source)[0];
   if (!first) return undefined;
   return {
@@ -65,6 +88,25 @@ export function parseDefaultModel(
     label: first.label ?? `${first.instanceId} / ${first.model}`,
     ...(first.effort ? { effort: first.effort } : {}),
   };
+}
+
+/** Save a `/default-model` pick; it outranks config.toml's default from then on. */
+export function saveDefaultModel(entry: DefaultModel): void {
+  mkdirSync(STATE_DIR, { recursive: true });
+  writeFileSync(DEFAULT_MODEL_STATE_PATH, formatDefaultModel(entry));
+}
+
+/** Exported for tests; `saveDefaultModel` is the caller-facing entry point. */
+export function formatDefaultModel(entry: DefaultModel): string {
+  return [
+    "# Written by t3t /default-model; outranks [defaultModel] in config.toml.",
+    "[defaultModel]",
+    `instance = ${JSON.stringify(entry.instanceId)}`,
+    `model = ${JSON.stringify(entry.model)}`,
+    `label = ${JSON.stringify(entry.label)}`,
+    ...(entry.effort ? [`effort = ${JSON.stringify(entry.effort)}`] : []),
+    "",
+  ].join("\n");
 }
 
 /**

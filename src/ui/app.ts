@@ -171,9 +171,8 @@ export class App {
   private goal: GoalInfo | undefined;
   /** A prompt held as a likely command typo; submitting it unchanged sends it. */
   private heldTypo: string | undefined;
-  /** The server's predicted next prompt; offered on an empty prompt until accepted or dismissed. */
+  /** The server's predicted next prompt; offered whenever the prompt is blank, until a new turn starts. */
   private promptSuggestion: string | undefined;
-  private acceptedSuggestion: string | undefined;
   private goalLine = new Text("");
   /** Spinner above the input while a turn runs; replaces the status-line state. */
   private spinner: Loader | undefined;
@@ -299,10 +298,10 @@ export class App {
     this.renderSuggestion();
   }
 
-  /** The suggestion Tab would take now: not yet accepted, and the prompt goes to the main thread. */
+  /** The suggestion Tab would take now, while the prompt goes to the main thread. */
   private offeredSuggestion(): string | undefined {
     const text = this.promptSuggestion;
-    if (text === undefined || text === this.acceptedSuggestion) return undefined;
+    if (text === undefined) return undefined;
     if (this.subagents.getViewing() !== undefined) return undefined;
     return text;
   }
@@ -319,8 +318,6 @@ export class App {
     if (!matchesKey(data, "tab") && !matchesKey(data, "right")) return undefined;
     if (!this.editor.canShowGhostText()) return undefined;
     this.editor.setText(text);
-    this.acceptedSuggestion = text;
-    this.renderSuggestion();
     return { consume: true };
   }
 
@@ -604,9 +601,12 @@ export class App {
     return this.pick("Reopen a side chat", threadItems(candidates));
   }
 
-  /** `/model` picker over the favorites; resolves undefined on cancel. */
-  async pickModel(candidates: readonly ModelCandidate[]): Promise<ModelCandidate | undefined> {
-    const index = await this.pick("Switch model", modelItems(candidates));
+  /** `/model` (or `/default-model`) picker over the favorites; resolves undefined on cancel. */
+  async pickModel(
+    candidates: readonly ModelCandidate[],
+    title = "Switch model",
+  ): Promise<ModelCandidate | undefined> {
+    const index = await this.pick(title, modelItems(candidates));
     return index === undefined ? undefined : candidates[Number(index)];
   }
 

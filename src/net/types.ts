@@ -364,6 +364,11 @@ export interface Session {
    * first: an unavailable or needs-new-thread favorite is refused with a note.
    */
   setModel: (favorite: Favorite) => void;
+  /**
+   * Make `favorite` what fresh threads fall back to in this session; returns
+   * it labelled, or undefined while the server config isn't loaded.
+   */
+  setDefaultModel: (favorite: Favorite) => ModelChoice | undefined;
   /** Reasoning effort for the next prompt; undefined when the model has none (or config isn't loaded). */
   effort: () => EffortState | undefined;
   /** Use effort `value` (one of `effort().choices`) from the next prompt on. */

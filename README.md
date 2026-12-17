@@ -46,6 +46,7 @@ When the server's **Settings → Threads → Suggest next prompt** is on (the de
 turn leaves a predicted next message dimmed in the empty prompt, for providers that predict one
 (Claude, Codex, Pi, ACP agents). Whitespace and `Esc` leave the suggestion visible.
 `Tab` or `→` replaces any whitespace with the suggestion so you can edit or send it.
+Clearing the prompt brings it back, even after taking it.
 It disappears when a new turn starts and isn't offered while viewing a subagent.
 Servers without the feature never show one.
 
@@ -188,8 +189,14 @@ effort = "high"          # optional
 label = "Opus high"      # optional
 ```
 
-`--instance`/`--model` flags win over both; with neither configured the project's default model
-(then the server's) applies.
+`/default-model` picks one of your favorites as the default instead, without editing the config:
+the pick applies to the next new thread (and to a draft you haven't sent yet) and is saved to
+`~/.local/state/t3code-tui/default-model.toml` (`$XDG_STATE_HOME`), where it outranks
+`[defaultModel]` for every later session. Handy when `config.toml` is managed read-only (Nix
+home-manager); delete that file to fall back to the config again.
+
+`--instance`/`--model` flags win over all of these; with none configured the project's default
+model (then the server's) applies.
 
 ## Prompt cache countdown
 

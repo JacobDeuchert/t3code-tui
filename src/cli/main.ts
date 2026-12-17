@@ -5,6 +5,7 @@ import { helpInfo } from "../ui/help.js";
 import { colors } from "../ui/theme.js";
 import {
   loadDefaultModel,
+  saveDefaultModel,
   loadFavorites,
   loadPanelBindings,
   loadPromptCacheTtls,
@@ -45,6 +46,7 @@ usage:
 commands: /resume switch to another thread in this folder · /new start a new thread
           /new-settle settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
+          /default-model pick the model new threads start with (kept across sessions)
           /permission [ask|edits|auto|full] set the permission mode
           /effort [level] set the reasoning effort (picker without a level)
           /side <question> (or /btw) ask in a side chat window · /side reopens it
@@ -173,6 +175,10 @@ export async function main(): Promise<void> {
       return;
     }
   }
+
+  /** Marked in the `/default-model` picker; follows its picks. */
+  let savedDefault: { instanceId: string; model: string; effort: string | undefined } | undefined =
+    modelChoice && { instanceId: modelChoice.instanceId, model: modelChoice.model, effort };
 
   let panels: PanelBinding[];
   let promptCacheTtl: PromptCacheTtlLookup;
@@ -469,6 +475,43 @@ export async function main(): Promise<void> {
           const value = matchEffort(effort, arg);
           if (value) apply(value);
           else app.addNote(`unknown effort "${arg}" — try ${effort.choices.join(", ")}`);
+          return;
+        }
+        case "default-model": {
+          if (favorites.length === 0) {
+            app.addNote("no models to pick — add [[favorites]] to ~/.config/t3code-tui/config.toml");
+            return;
+          }
+          const candidates = current.modelCandidates(favorites).map(({ needsNewThread: _, ...candidate }) => ({
+            ...candidate,
+            current:
+              savedDefault !== undefined &&
+              candidate.favorite.instanceId === savedDefault.instanceId &&
+              candidate.favorite.model === savedDefault.model &&
+              candidate.favorite.effort === savedDefault.effort,
+          }));
+          void app.pickModel(candidates, "Default model for new threads").then((candidate) => {
+            if (!candidate || candidate.current) return;
+            if (candidate.unavailable) {
+              app.addNote(`can't use ${candidate.label}: ${candidate.unavailable}`);
+              return;
+            }
+            const choice = current.setDefaultModel(candidate.favorite);
+            if (!choice) {
+              app.addNote("models are not loaded yet");
+              return;
+            }
+            const effort = candidate.favorite.effort;
+            try {
+              saveDefaultModel({ ...choice, ...(effort ? { effort } : {}) });
+            } catch (err) {
+              app.addNote(`couldn't save the default model: ${err instanceof Error ? err.message : err}`);
+              return;
+            }
+            savedDefault = { instanceId: choice.instanceId, model: choice.model, effort };
+            app.addNote(`default model: ${candidate.label} for new threads, also in future sessions`);
+            if (!current.hasThread()) current.setModel(candidate.favorite);
+          });
           return;
         }
         case "model": {

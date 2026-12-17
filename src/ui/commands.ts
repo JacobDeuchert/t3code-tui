@@ -20,6 +20,7 @@ export const SLASH_COMMANDS = [
   { name: "btw", description: "Alias for /side" },
   { name: "side-resume", description: "Reopen one of this thread's side chats" },
   { name: "model", description: "Switch model" },
+  { name: "default-model", description: "Default model for new threads (kept across sessions)" },
   { name: "effort", description: "Reasoning effort [low | medium | high | …]" },
   { name: "permission", description: "Permission mode [ask | edits | auto | full]" },
   { name: "status", description: "Connection, thread and model" },

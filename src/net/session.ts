@@ -285,6 +285,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   let effortOverride = opts.effort;
   /** Model a draft launches with: the configured one, a `/model` pick, or the one /new left. */
   let draftChoice: ModelChoice | undefined = opts.modelChoice;
+  /** What a fresh thread falls back to: the configured default, or a `/default-model` pick. */
+  let defaultChoice: ModelChoice | undefined = opts.modelChoice;
+  let defaultEffort: string | undefined = opts.effort;
+  /** A `/default-model` pick the next /new starts with, over the model last used here. */
+  let defaultPicked = false;
   /** `/model` pick for an existing thread, sent with the next prompt; cleared once echoed. */
   let modelOverride: { readonly instanceId: string; readonly model: string } | undefined;
   /** `/permission` pick for drafts; kept across /new like a session preference. */
@@ -1488,13 +1493,16 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     },
     newThread: (favorite) => {
       // A fresh draft keeps the model and effort last used here (like the permission
-      // mode), unless a favorite is picked or that model is no longer available.
+      // mode), unless a favorite or a new default is picked, or that model is gone.
       // Already a draft: its choice and effort simply stay.
       let choice = draftChoice;
       let effort = effortOverride;
       if (favorite && config) {
         choice = { instanceId: favorite.instanceId, model: favorite.model, label: favoriteLabel(favorite, config) };
         effort = effortFor(favorite, favorite);
+      } else if (defaultPicked) {
+        choice = defaultChoice;
+        effort = defaultEffort;
       } else if (threadId !== undefined) {
         const previous = currentSelection();
         if (config && previous && !favoriteUnavailableReason(config, previous)) {
@@ -1506,10 +1514,11 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
             const label = modelLabel(config, previous.instanceId, previous.model);
             events.onNote(`${label} unavailable — using the default model`);
           }
-          choice = opts.modelChoice;
-          effort = opts.effort;
+          choice = defaultChoice;
+          effort = defaultEffort;
         }
       }
+      defaultPicked = false;
       resetThreadState();
       threadId = undefined;
       draftChoice = choice;
@@ -1518,6 +1527,18 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       emitModel();
     },
     modelCandidates,
+    setDefaultModel: (favorite) => {
+      if (!config) return undefined;
+      const choice = {
+        instanceId: favorite.instanceId,
+        model: favorite.model,
+        label: favoriteLabel(favorite, config),
+      };
+      defaultChoice = choice;
+      defaultEffort = favorite.effort;
+      defaultPicked = true;
+      return choice;
+    },
     setModel: (favorite) => {
       const candidate = modelCandidates([favorite])[0];
       if (!config || !candidate) {
