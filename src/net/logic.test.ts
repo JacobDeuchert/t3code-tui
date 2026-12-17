@@ -19,6 +19,7 @@ import {
   resolveModel,
   runtimeModeFor,
   sideChatsOf,
+  sideChatTitle,
   threadsForProject,
   threadSupportsProviderHandoff,
   truncateThreadTitle,
@@ -638,6 +639,14 @@ test("pendingRequest covers secret cards, questions and link requests", () => {
     projection([base("l1", 1, { type: "link_request", reason: "deploy", url: "https://vps", linkStatus: "pending" })]),
   );
   assert.equal(link?.kind, "unsupported");
+});
+
+test("side chat titles use up to five words of the first question", () => {
+  assert.equal(sideChatTitle("  why\n  now? "), "why now?");
+  assert.equal(sideChatTitle("how does this work exactly?"), "how does this work exactly?");
+  assert.equal(sideChatTitle("how does this work with multiple threads?"), "how does this work with…");
+  assert.equal(sideChatTitle("x".repeat(80)), "x".repeat(47) + "…");
+  assert.equal(sideChatTitle("  "), "Side chat");
 });
 
 test("sideChatsOf lists a thread's live side chats, most recent first", () => {

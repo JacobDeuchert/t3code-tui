@@ -58,6 +58,7 @@ import {
   runtimeModeFor,
   threadActivityMs,
   sideChatsOf,
+  sideChatTitle,
   skillsForWorkspace,
   threadsForProject,
   threadSupportsProviderHandoff,
@@ -1738,7 +1739,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           sourceThreadId: source,
           targetThreadId: target,
           sourcePoint: { type: "latest_stable" },
-          title: "Side chat",
+          title: sideChatTitle(text),
           sideChat: true,
         });
         if (sideId === target) activeSubscribeSide?.(target);

@@ -316,6 +316,15 @@ export function threadsForProject<T extends LatestThreadInput>(
     .map(({ thread }) => thread);
 }
 
+export function sideChatTitle(question: string): string {
+  const words = question.trim().split(/\s+/, 6);
+  const title = words.slice(0, 5).join(" ");
+  if (!title) return "Side chat";
+  const chars = Array.from(title);
+  if (chars.length > 48) return chars.slice(0, 47).join("").trimEnd() + "…";
+  return words.length > 5 ? title + "…" : title;
+}
+
 /** Side chats of `parentId` (not archived/deleted), most recently active first. */
 export function sideChatsOf<T extends LatestThreadInput>(
   threads: readonly T[],
