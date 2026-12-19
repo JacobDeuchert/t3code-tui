@@ -33,6 +33,11 @@ pnpm dev -- --demo        # UI playground, no server needed
 Keys: `Enter` send · `Esc` interrupt turn · `Ctrl+C` clear prompt · `Ctrl+C Ctrl+C` quit
 (pure detach — the agent keeps running server-side; `t3t -c` to reattach).
 
+`/usage` shows the connected server's provider limits and reset times, plus
+tokens, sessions and estimated cost across projects for the last 30 local
+calendar days. Use `/usage 1d` for today, or choose `7d`, `30d` or `90d`.
+Grant provider usage access in T3 Code's Usage tab if prompted.
+
 ## Skills
 
 The provider's skills for the thread's workspace come from the server (`server.refreshProviders`)

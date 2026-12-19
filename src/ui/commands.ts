@@ -23,6 +23,7 @@ export const SLASH_COMMANDS = [
   { name: "default-model", description: "Default model for new threads (kept across sessions)" },
   { name: "effort", description: "Reasoning effort [low | medium | high | …]" },
   { name: "permission", description: "Permission mode [ask | edits | auto | full]" },
+  { name: "usage", description: "Server limits, tokens and cost [1d | 7d | 30d | 90d]" },
   { name: "status", description: "Connection, thread and model" },
   { name: "help", description: "Keys and commands" },
 ] as const satisfies readonly SlashCommand[];
@@ -37,6 +38,7 @@ export type SlashCommandName = (typeof SLASH_COMMANDS)[number]["name"];
 
 /** Commands that take text after the name; the rest must stand alone. */
 const COMMANDS_WITH_ARG: ReadonlySet<SlashCommandName> = new Set([
+  "usage",
   "snooze",
   "permission",
   "effort",

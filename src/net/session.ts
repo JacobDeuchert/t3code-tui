@@ -73,6 +73,7 @@ import { TuiRpcGroup, type TuiServerConfig } from "./rpc.js";
 import { PersistChatAttachmentsResult } from "../../vendor/t3code/contracts/chatAttachment.js";
 import type {
   ConnectOptions,
+  UsageSnapshot,
   Favorite,
   ModelCandidate,
   ModelChoice,
@@ -83,12 +84,25 @@ import type {
 } from "./types.js";
 import { sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
 
+export function usageWindow(days: number, now = new Date()) {
+  const localDay = (date: Date) => new Intl.DateTimeFormat("sv-SE").format(date);
+  const start = new Date(now);
+  start.setDate(start.getDate() - days + 1);
+  return {
+    sinceDay: localDay(start),
+    untilDay: localDay(now),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    awaitRefresh: true,
+  };
+}
+
 const CREDENTIAL_ERROR =
   "credential expired/invalid — run: t3 auth session issue --token-only > ~/.config/t3code-tui/token";
 
 type Dispatch = (command: OrchestrationV2Command) => Promise<unknown>;
 
 interface Commands {
+  getUsage: (days: number) => Promise<UsageSnapshot>;
   dispatch: Dispatch;
   launchThread: (input: LaunchThreadInput) => Promise<unknown>;
   createProject: (input: CreateProjectInput) => Promise<unknown>;
@@ -1020,6 +1034,17 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       const client = yield* RpcClient.make(TuiRpcGroup);
       config = yield* client["server.getConfig"]({});
       const commands: Commands = {
+        getUsage: async (days) => {
+          const [config, summary] = await Promise.allSettled([
+            Effect.runPromise(client["server.getConfig"]({})),
+            Effect.runPromise(client["server.getUsageSummary"](usageWindow(days))),
+          ]);
+          if (config.status === "rejected" && summary.status === "rejected") throw summary.reason;
+          return {
+            providers: config.status === "fulfilled" ? config.value.providers : undefined,
+            summary: summary.status === "fulfilled" ? summary.value : undefined,
+          };
+        },
         dispatch: (command) => Effect.runPromise(client["orchestration.dispatchCommand"](command)),
         launchThread: (input) => Effect.runPromise(client["orchestration.launchThread"](input)),
         createProject: (input) => Effect.runPromise(client["projects.mutate"](input)),
@@ -1476,6 +1501,10 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
           throw error;
         }
       });
+    },
+    getUsage: async (days) => {
+      if (!activeCommands) throw new Error("not connected");
+      return activeCommands.getUsage(days);
     },
     listThreads: () => {
       if (!project || !config) return [];

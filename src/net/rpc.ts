@@ -59,12 +59,44 @@ export const TuiProviderModel = Schema.Struct({
   ),
 });
 
+const UsageLimits = Schema.Struct({
+  windows: ForwardCompatibleArray(Schema.Struct({
+    label: Schema.String,
+    usedPercent: Schema.Number,
+    resetsAt: Schema.optionalKey(Schema.String),
+  })),
+  needsUsageAccess: Schema.optionalKey(Schema.Boolean),
+  zeroSpendCap: Schema.optionalKey(Schema.Boolean),
+  unavailable: Schema.optionalKey(Schema.Struct({ reason: Schema.String })),
+});
+
+const UsageSummary = Schema.Struct({
+  buckets: Schema.Array(Schema.Struct({
+    provider: Schema.String,
+    totals: Schema.Struct({
+      uncachedInputTokens: Schema.Number,
+      cachedInputTokens: Schema.Number,
+      cacheCreationTokens: Schema.Number,
+      outputTokens: Schema.Number,
+    }),
+    costUsd: Schema.Number,
+    unpricedRecords: Schema.Number,
+  })),
+  sources: Schema.Array(Schema.Struct({
+    status: Schema.String,
+    distinctSessions: Schema.Number,
+  })),
+  accessRequests: Schema.optionalKey(Schema.Array(Schema.Struct({ provider: Schema.String }))),
+});
+export type UsageSummary = typeof UsageSummary.Type;
+
 export const TuiProvider = Schema.Struct({
   instanceId: Schema.String,
   driver: Schema.String,
   displayName: Schema.optionalKey(Schema.String),
   enabled: Schema.Boolean,
   installed: Schema.Boolean,
+  usageLimits: Schema.optionalKey(UsageLimits),
   models: ForwardCompatibleArray(TuiProviderModel),
   availability: Schema.optionalKey(Schema.String),
   /** The provider can't change models once a conversation has started. */
@@ -189,6 +221,16 @@ export const TuiRpcGroup = RpcGroup.make(
     }),
     success: Schema.Struct({ providers: ForwardCompatibleArray(TuiProviderSkills) }),
     error: Schema.Union([EnvironmentAuthorizationError, LooseServerConfigError]),
+  }),
+  Rpc.make("server.getUsageSummary", {
+    payload: Schema.Struct({
+      sinceDay: Schema.String,
+      untilDay: Schema.String,
+      timeZone: Schema.String,
+      awaitRefresh: Schema.Boolean,
+    }),
+    success: UsageSummary,
+    error: Schema.Union([EnvironmentAuthorizationError, Schema.Struct({ _tag: Schema.String, detail: Schema.String })]),
   }),
   Rpc.make("server.getConfig", {
     payload: Schema.Struct({}),

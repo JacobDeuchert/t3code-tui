@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { App } from "../ui/app.js";
+import { usageInfo } from "../ui/usage.js";
 import { helpInfo } from "../ui/help.js";
 import { colors } from "../ui/theme.js";
 import {
@@ -46,6 +47,7 @@ usage:
 commands: /resume switch to another thread in this folder · /new start a new thread
           /new-settle settle this thread and start a new one
           /model switch to a [[favorites]] model · /status show connection, thread, model and keys
+          /usage [1d | 7d | 30d | 90d] show server limits, tokens and cost
           /default-model pick the model new threads start with (kept across sessions)
           /permission [ask|edits|auto|full] set the permission mode
           /effort [level] set the reasoning effort (picker without a level)
@@ -290,6 +292,20 @@ export async function main(): Promise<void> {
         return;
       }
       switch (name) {
+        case "usage": {
+          const match = /^(1|7|30|90)d?$/.exec(arg ?? "30");
+          if (!match) {
+            app.addNote("use /usage [1d | 7d | 30d | 90d]");
+            return;
+          }
+          const days = Number(match[1]);
+          void current.getUsage(days)
+            .then((snapshot) => app.showWelcome(usageInfo(snapshot, days)))
+            .catch((error: unknown) => {
+              app.addErrorNote(`usage: ${error instanceof Error ? error.message : String(error)}`);
+            });
+          return;
+        }
         case "resume": {
           const candidates = current.listThreads();
           if (candidates.length === 0) {

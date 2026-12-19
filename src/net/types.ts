@@ -345,7 +345,13 @@ export interface PromptImage {
   dataUrl: string;
 }
 
+export interface UsageSnapshot {
+  providers: import("./rpc.js").TuiServerConfig["providers"] | undefined;
+  summary: import("./rpc.js").UsageSummary | undefined;
+}
+
 export interface Session {
+  getUsage: (days: number) => Promise<UsageSnapshot>;
   /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread). */
   sendPrompt: (text: string, images?: readonly PromptImage[]) => void;
   /** Other live threads of this session's project, most recent first. */
