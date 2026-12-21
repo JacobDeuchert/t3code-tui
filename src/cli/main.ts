@@ -26,6 +26,7 @@ import type {
 import { matchEffort } from "../net/logic.js";
 import { connect, settleThread } from "../net/session.js";
 import { openBrowser } from "../net/browser.js";
+import { listenForBrowserLinks } from "../net/browserLinks.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
 import { gitBranch } from "./git.js";
 import { formatWake, parseSnooze } from "../ui/snooze.js";
@@ -607,6 +608,7 @@ export async function main(): Promise<void> {
   if (modelChoice) app.setModelLabel(modelChoice.label);
 
   const serverUrl = resolveServerUrl(values.server);
+  const links = listenForBrowserLinks((tab) => openBrowser(herdr, serverUrl, token, tab));
   const home = homedir();
   const cwd = process.cwd();
   const dirRow: [string, string] = [
@@ -694,7 +696,10 @@ export async function main(): Promise<void> {
           // A new thread's id first exists around here; refresh the resume argv.
           reportToHerdr();
         },
-        onBrowserTabs: (tabs) => app.setBrowserTabs(tabs),
+        onBrowserTabs: (tabs) => {
+          links?.setTabs(tabs);
+          app.setBrowserTabs(tabs);
+        },
         onContextWindow: (used, max) => app.setContextWindow(used, max),
         onPromptCache: (expiresAt, estimated) => app.setPromptCache(expiresAt, estimated),
         onModel: (label, effort) => {

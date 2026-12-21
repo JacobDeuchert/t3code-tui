@@ -99,6 +99,7 @@ export async function openBrowser(
     await herdr.openPanel({
       pluginId: "local.link-router",
       entrypoint: "web",
+      placement: "split",
       env: { LINK_URL: `${origin}/#${key}` },
     });
   } catch (error) {

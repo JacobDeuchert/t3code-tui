@@ -112,9 +112,12 @@ the pane is released back to herdr's own detection.
 
 T3 runs browser tabs in the background. The status line shows `/browser N`
 for the current thread (or the subagent you are viewing). Press **Alt+P** or
-run `/browser` to watch a tab. With several tabs, pick one by title or URL.
+run `/browser` to watch a tab in a split to the right. With several tabs, pick one by title or URL.
+With a compatible herdr link router, Ctrl-clicking a routed web link attaches
+to the exact URL or the only tab on that origin in this pane's thread. It
+never navigates the tab. Unmatched or ambiguous links open as usual.
 **Take control** forwards mouse and keyboard input to that same tab;
-**Release control** hands it back. Close the overlay to detach without closing
+**Release control** hands it back. Close the split to detach without closing
 the tab. An agent can still close its own tabs.
 
 Requires a T3 server with agent browser access and working headless Chrome,

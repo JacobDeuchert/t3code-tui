@@ -77,6 +77,7 @@ export class HerdrClient {
     await this.call("plugin.pane.open", {
       plugin_id: request.pluginId,
       entrypoint: request.entrypoint,
+      ...(request.placement === "split" ? { target_pane_id: this.paneId, direction: "right" } : {}),
       ...(request.placement ? { placement: request.placement } : {}),
       ...(request.width !== undefined ? { width: request.width } : {}),
       ...(request.height !== undefined ? { height: request.height } : {}),
