@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
+import { FocusDwell } from "../ui/dwell.js";
 import { App } from "../ui/app.js";
 import { usageInfo } from "../ui/usage.js";
 import { helpInfo } from "../ui/help.js";
@@ -197,8 +198,7 @@ export async function main(): Promise<void> {
   }
 
   let session: Session | undefined;
-  // Until the terminal says otherwise: t3t is started in the pane being looked at.
-  let focused = true;
+  const focus = new FocusDwell(() => session?.viewingChanged());
   let activeTurn = false;
   const herdr = new HerdrClient();
   // Action ids are just the key strings; the binding carries the rest.
@@ -593,10 +593,7 @@ export async function main(): Promise<void> {
       // so a sent first prompt never flickers the draft to untouched.
       queueMicrotask(reportDraftPrompt);
     },
-    onFocus: (now) => {
-      focused = now;
-      session?.viewingChanged();
-    },
+    onFocus: (now) => focus.set(now),
   });
 
   app.start();
@@ -657,7 +654,7 @@ export async function main(): Promise<void> {
         token,
         cwd: process.cwd(),
         continueThread: values.continue,
-        viewing: () => focused,
+        viewing: () => focus.viewing,
         ...(resumeThreadId !== undefined ? { resumeThreadId } : {}),
         ...(values.resume && resumeThreadId === undefined
           ? {
