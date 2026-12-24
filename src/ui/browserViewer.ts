@@ -27,13 +27,28 @@ async function attach() {
     canvas.style.width = `${viewport.width * scale}px`;
     canvas.style.height = `${viewport.height * scale}px`;
   };
-  new ResizeObserver(fit).observe(main);
+  // The server scales frames down to this cap, so it has to follow the pane size.
+  const frameCap = () => ({
+    maxWidth: main.clientWidth * devicePixelRatio,
+    maxHeight: main.clientHeight * devicePixelRatio,
+  });
+  let streaming = false;
+  const updateFrameCap = () => {
+    if (!streaming) return;
+    const { maxWidth, maxHeight } = frameCap();
+    client.setFrameCap(maxWidth, maxHeight);
+  };
+  let capTimer: number | undefined;
+  new ResizeObserver(() => {
+    fit();
+    window.clearTimeout(capTimer);
+    capTimer = window.setTimeout(updateFrameCap, 150);
+  }).observe(main);
   let hidePointer: number | undefined;
   const painter = createPreviewFramePainter(canvas);
   const client = createPreviewStreamClient({
     ...target,
-    maxWidth: main.clientWidth * devicePixelRatio,
-    maxHeight: main.clientHeight * devicePixelRatio,
+    ...frameCap(),
   }, {
     onFrame: painter.paint,
     onPointer: ({ x, y, phase }) => {
@@ -46,9 +61,16 @@ async function attach() {
       window.clearTimeout(hidePointer);
       hidePointer = window.setTimeout(() => { pointer.hidden = true; }, 1200);
     },
-    onViewport: (size) => { viewport = size; fit(); },
+    onViewport: (size) => {
+      viewport = size;
+      fit();
+      // Catches a resize that happened while (re)connecting.
+      streaming = true;
+      updateFrameCap();
+    },
     onConnectedChange: (connected) => {
       if (!connected) {
+        streaming = false;
         requested = controlling = false;
         button.disabled = true;
         status.textContent = "Disconnected — reconnecting…";
@@ -56,6 +78,7 @@ async function attach() {
     },
     onUnauthorized: () => { status.textContent = "Access expired — reopen /browser"; },
     onGone: () => { status.textContent = "Tab closed"; },
+    onUnavailable: (reason) => { status.textContent = "Browser unavailable: " + reason; },
     onHostSetup: () => { status.textContent = "Browser setup required on the T3 server"; },
     onControl: ({ canOperate, controller, dialog }) => {
       // T3 automatically grants an unclaimed tab to the first interactive viewer.

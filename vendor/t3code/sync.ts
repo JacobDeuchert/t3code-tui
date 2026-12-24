@@ -61,7 +61,7 @@ const contracts = [
   "vcs",
 ];
 
-const files: Array<{ src: string; dest: string; rewrites: Rewrite[] }> = [
+const files: Array<{ src: string; dest: string; rewrites: Rewrite[]; commit?: string }> = [
   ...contracts.map((name) => ({
     src: `packages/contracts/src/${name}.ts`,
     dest: `contracts/${name}.ts`,
@@ -85,11 +85,14 @@ const files: Array<{ src: string; dest: string; rewrites: Rewrite[] }> = [
   {
     src: "packages/client-runtime/src/preview/serverBrowserStream.ts",
     dest: "client-runtime/serverBrowserStream.ts",
+    // Ahead of the pin for setFrameCap; drop this once PINNED_COMMIT includes it.
+    commit: "3564dca404f",
     // The standalone viewer has no package loader, translations or Effect runtime.
     rewrites: [
       [/\.\.\/device\/hubAccess\.ts/, "./hubAccess.js"],
       [/import \{\n  PREVIEW_STREAM[\s\S]*?export const PREVIEW_STREAM_BASE_PATH/, `import type { PreviewStreamHostSetup, PreviewViewportSetting } from "../contracts/preview.js";
 const PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE = 4503;
+const PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE = 4500;
 
 export const PREVIEW_STREAM_BASE_PATH`],
       [/export const previewStreamControlLabel[\s\S]*?(?=const isPreviewStreamDialog)/, ""],
@@ -104,7 +107,8 @@ export const PREVIEW_STREAM_BASE_PATH`],
 ];
 
 for (const file of files) {
-  let content = execFileSync("git", ["-C", t3codeRepo, "show", `${commit}:${file.src}`], {
+  const fileCommit = file.commit ?? commit;
+  let content = execFileSync("git", ["-C", t3codeRepo, "show", `${fileCommit}:${file.src}`], {
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -112,7 +116,7 @@ for (const file of files) {
     content = content.replace(pattern, replacement);
   }
   const header =
-    `// Vendored from t3code ${commit.slice(0, 12)} — ${file.src}\n` +
+    `// Vendored from t3code ${fileCommit.slice(0, 12)} — ${file.src}\n` +
     `// (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts\n\n`;
   const dest = join(vendorDir, file.dest);
   mkdirSync(dirname(dest), { recursive: true });
