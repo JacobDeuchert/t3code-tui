@@ -224,7 +224,7 @@ export class SideChatPanel implements Component, Focusable {
 
   handleInput(data: string): void {
     if (this.input === this.editor && (matchesKey(data, "ctrl+up") || matchesKey(data, "ctrl+down"))) {
-      const step = Math.max(1, this.room - 1);
+      const step = Math.max(1, Math.min(3, this.room - 1));
       this.scroll = Math.max(0, this.scroll + (matchesKey(data, "ctrl+up") ? step : -step));
       this.tui.requestRender();
       return;

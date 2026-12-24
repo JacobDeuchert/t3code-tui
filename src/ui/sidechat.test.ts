@@ -59,10 +59,12 @@ test("Ctrl+Up scrolls back, Ctrl+Down returns to the tail", () => {
   panel.addUserMessage("what is foo?");
   panel.apply({ type: "assistant", messageId: "m1", text: longAnswer });
   panel.render(80);
-  for (let i = 0; i < 10; i++) panel.handleInput("\x1b[1;5A");
+  panel.handleInput("\x1b[1;5A");
+  assert.match(strip(panel.render(80)[0]!), /↓ 3 more lines/);
+  for (let i = 0; i < 40; i++) panel.handleInput("\x1b[1;5A");
   let lines = panel.render(80).map(strip);
   assert.ok(lines.some((line) => line.includes("what is foo?")));
-  for (let i = 0; i < 10; i++) panel.handleInput("\x1b[1;5B");
+  for (let i = 0; i < 40; i++) panel.handleInput("\x1b[1;5B");
   lines = panel.render(80).map(strip);
   assert.ok(lines.some((line) => line.includes("line 40")));
 });
