@@ -369,9 +369,10 @@ export function findThreadById<T extends { readonly id: string; readonly deleted
 
 /**
  * Upstream's reasoning select ids (client-runtime modelTraits REASONING_SELECT_DESCRIPTOR_IDS),
- * plus OpenCode's "variant", which the web UI also presents as reasoning.
+ * plus OpenCode's "variant" and Antigravity's ACP "thought_level", which the web UI also
+ * presents as reasoning.
  */
-const EFFORT_OPTION_IDS = ["reasoningEffort", "effort", "reasoning", "thinking", "variant"];
+const EFFORT_OPTION_IDS = ["reasoningEffort", "effort", "reasoning", "thinking", "variant", "thought_level"];
 
 export interface OptionSelection {
   readonly id: string;

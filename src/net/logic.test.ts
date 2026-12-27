@@ -278,6 +278,32 @@ test("resolveEffort reads OpenCode's variant select as effort", () => {
   assert.equal(effort?.value, "high");
 });
 
+test("resolveEffort reads Antigravity's thought_level select as effort", () => {
+  const config = {
+    providers: [{
+      instanceId: "antigravity",
+      driver: "antigravity",
+      enabled: true,
+      installed: true,
+      models: [{
+        slug: "gemini-helium",
+        name: "Gemini Helium",
+        capabilities: {
+          optionDescriptors: [{
+            id: "thought_level",
+            type: "select",
+            options: [{ id: "medium", label: "Medium" }, { id: "high", label: "High" }],
+            currentValue: "high",
+          }],
+        },
+      }],
+    }],
+  };
+  const effort = resolveEffort(config, { instanceId: "antigravity", model: "gemini-helium" }, "medium");
+  assert.equal(effort?.optionId, "thought_level");
+  assert.equal(effort?.value, "medium");
+});
+
 test("withOption replaces in place or appends", () => {
   assert.deepEqual(withOption(undefined, "effort", "low"), [{ id: "effort", value: "low" }]);
   assert.deepEqual(
