@@ -39,6 +39,7 @@ import { ApprovalPrompt } from "./approval.js";
 import { QuestionPrompt } from "./question.js";
 import { SecretPrompt } from "./secret.js";
 import { imagePathFromPaste, loadImageFile, readClipboard } from "./images.js";
+import { formatLocation, type ProjectLocation } from "./location.js";
 import { modelItems, Picker, threadItems } from "./picker.js";
 import {
   type CompletableSkill,
@@ -148,8 +149,8 @@ export class App {
   /** What sits above the status line: the prompt editor, or a picker. */
   private input: Component;
   private modelLabel = "";
-  /** Git branch of the working directory; undefined outside a repo. */
-  private branch: string | undefined;
+  /** Project directory and git branch the status line starts with. */
+  private location: ProjectLocation | undefined;
   /** Undefined until known; null when the model has no effort setting. */
   private effort: string | null | undefined;
   private state: SessionState = "connecting";
@@ -279,9 +280,17 @@ export class App {
     this.tui.terminal.setTitle(title);
   }
 
-  setBranch(branch: string | undefined): void {
-    if (branch === this.branch) return;
-    this.branch = branch;
+  setLocation(location: ProjectLocation): void {
+    const old = this.location;
+    if (
+      old &&
+      location.project === old.project &&
+      location.branch === old.branch &&
+      location.dirty === old.dirty
+    ) {
+      return;
+    }
+    this.location = location;
     this.renderStatus();
   }
 
@@ -909,7 +918,12 @@ export class App {
 
   private renderStatus(): void {
     const parts: string[] = [];
-    if (this.branch) parts.push(colors.accent("⎇ ") + dim(this.branch));
+    if (this.location) {
+      // Yellow while there are uncommitted changes.
+      const iconColor = this.location.dirty ? colors.warn : colors.accent;
+      const icon = this.location.branch ? iconColor("⎇ ") : "";
+      parts.push(icon + dim(formatLocation(this.location)));
+    }
     // "Provider / model: effort"; models without an effort setting show no suffix.
     // Viewing a subagent shows its model, never the main thread's, so the two aren't confused.
     const viewing = this.subagents.getViewing();

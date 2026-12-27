@@ -29,7 +29,7 @@ import { connect, settleThread } from "../net/session.js";
 import { openBrowser } from "../net/browser.js";
 import { listenForBrowserLinks } from "../net/browserLinks.js";
 import { HerdrClient, type HerdrAgentState } from "../net/herdr.js";
-import { gitBranch } from "./git.js";
+import { projectLocation } from "./git.js";
 import { formatWake, parseSnooze } from "../ui/snooze.js";
 import { parsePermissionMode, permissionLabel, PERMISSION_OPTIONS } from "../ui/permission.js";
 
@@ -593,15 +593,19 @@ export async function main(): Promise<void> {
       // so a sent first prompt never flickers the draft to untouched.
       queueMicrotask(reportDraftPrompt);
     },
-    onFocus: (now) => focus.set(now),
+    onFocus: (now) => {
+      focus.set(now);
+      // Commits and edits made in another pane show once the user is back.
+      if (now) refreshLocation();
+    },
   });
 
   app.start();
   app.setState("connecting");
   if (resumeThreadId !== undefined) reportToHerdr("unknown");
-  // The agent may switch branches during a turn; re-check whenever the state changes.
-  const refreshBranch = () => void gitBranch(process.cwd()).then((b) => app.setBranch(b));
-  refreshBranch();
+  // The agent may switch branches or change files during a turn; re-check whenever the state changes.
+  const refreshLocation = () => void projectLocation(process.cwd()).then((l) => app.setLocation(l));
+  refreshLocation();
   if (modelChoice) app.setModelLabel(modelChoice.label);
 
   const serverUrl = resolveServerUrl(values.server);
@@ -676,7 +680,7 @@ export async function main(): Promise<void> {
           activeTurn = state === "running";
           reportToHerdr(herdrStateFromNet(state));
           app.setState(stateFromNet(state), runningSince, waitingOn);
-          refreshBranch();
+          refreshLocation();
           if (detail) app.addNote(detail);
         },
         onBackgroundWork: (summary) => app.setBackgroundWork(summary),
