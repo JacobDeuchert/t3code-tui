@@ -692,6 +692,7 @@ export async function main(): Promise<void> {
         onUserMessage: (_id, content) => app.addUserMessage(content),
         onActivity: (key, line, tone, body, group) =>
           app.upsertActivity(key, line, tone, body, group),
+        onHtmlRender: (key, render) => app.addHtmlRender(key, render),
         onTitle: (title) => {
           app.setTitle(title);
           // A new thread's id first exists around here; refresh the resume argv.

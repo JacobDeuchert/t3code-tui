@@ -91,6 +91,13 @@ export interface UnsupportedRequest {
 /** The oldest thing the agent is waiting on the user for. */
 export type PendingRequest = ApprovalRequest | SecretRequest | QuestionRequest | UnsupportedRequest;
 
+/** A page the agent showed the user with `html_render`. */
+export interface HtmlRender {
+  title: string;
+  /** PNG of the page laid out `width` CSS pixels wide. */
+  capture: (width: number) => Promise<Buffer>;
+}
+
 export type ActivityTone = "tool" | "approval" | "error";
 
 /** Present on lines that may fold with consecutive same-label calls ("Bash ×20"). */
@@ -152,6 +159,8 @@ export interface NetEvents {
     body?: readonly string[],
     group?: ActivityGroup,
   ) => void;
+  /** The agent showed an HTML page; sent once per tool call `key` or more, same content. */
+  onHtmlRender?: (key: string, render: HtmlRender) => void;
   /** Thread title changed (drives terminal title + herdr later). */
   onTitle: (title: string) => void;
   onBrowserTabs?: (tabs: readonly BrowserTab[]) => void;

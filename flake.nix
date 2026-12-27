@@ -87,7 +87,14 @@
             cp -r dist node_modules $out/lib/t3code-tui/
             find $out/lib/t3code-tui/dist \( -name '*.test.js' -o -name '*.test.js.map' \) -delete
 
+            # Screenshots html_render pages; the one T3 Code downloads can't run on NixOS.
+            # Its name inside the package differs per architecture.
+            chrome=$(find ${pkgs.playwright-driver.components.chromium-headless-shell}/ \
+              -type f \( -name chrome-headless-shell -o -name headless_shell \) -print -quit)
+            test -x "$chrome"
+
             makeWrapper ${lib.getExe pkgs.nodejs_24} $out/bin/t3t \
+              --set-default T3T_CHROME "$chrome" \
               --add-flags $out/lib/t3code-tui/dist/src/cli/main.js
 
             runHook postInstall

@@ -100,6 +100,17 @@ Over SSH, attach with `herdr --remote <host>` from your machine: herdr's
 `Ctrl+V` then copies the clipboard image to the host and pastes its path, which the
 TUI picks up. (Plain `ssh` + `herdr` on the host can't reach your clipboard.)
 
+## Charts and HTML pages
+
+Pages an agent shows with T3's `html_render` tool appear in the transcript as
+a still image. This needs a terminal with Kitty graphics; in herdr, set
+`kitty_graphics = true` under `[experimental]`. `T3T_IMAGES=0` turns images off.
+
+The Nix package brings its own headless Chrome for the screenshot; elsewhere t3t
+uses the one T3 Code downloads. `T3T_CHROME` names a different one. Pages get no network
+access except scripts and fonts from a few public CDNs. Images are cached in
+`~/.cache/t3t/html-render`.
+
 ## Agent status (herdr)
 
 Inside herdr (`HERDR_SOCKET_PATH` + `HERDR_PANE_ID` set) the TUI reports its pane as agent

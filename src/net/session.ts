@@ -82,7 +82,8 @@ import type {
   PromptImage,
   Session,
 } from "./types.js";
-import { sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
+import { captureHtmlRender } from "./htmlCapture.js";
+import { htmlRenderFromTurnItem, sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
 
 export function usageWindow(days: number, now = new Date()) {
   const localDay = (date: Date) => new Intl.DateTimeFormat("sv-SE").format(date);
@@ -107,6 +108,7 @@ interface Commands {
   launchThread: (input: LaunchThreadInput) => Promise<unknown>;
   createProject: (input: CreateProjectInput) => Promise<unknown>;
   persistAttachments: (input: PersistAttachmentsInput) => Promise<PersistAttachmentsResult>;
+  attachmentUrl: (attachmentId: string) => Promise<string>;
   answerSecret: (input: SecretRequestAnswerInput) => Promise<void>;
   refreshProviders: (input: RefreshProvidersInput) => Promise<RefreshProvidersResult>;
 }
@@ -756,6 +758,14 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
     events.onPromptCache(expiry?.expiresAt, expiry?.estimated ?? true);
   };
 
+  const loadAttachmentText = async (attachmentId: string): Promise<string> => {
+    if (!activeCommands) throw new Error("not connected");
+    const url = await activeCommands.attachmentUrl(attachmentId);
+    const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) throw new Error(`page download failed (${response.status})`);
+    return response.text();
+  };
+
   /**
    * Render (or update in place) one timeline row. Idempotent per item.
    * `live` is false while replaying a snapshot, whose reasoning is history.
@@ -785,6 +795,16 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         if (sent === "pending") return;
         if (sent) {
           events.onAssistantMessage(item.id, sent, false);
+          return;
+        }
+        const html = events.onHtmlRender && htmlRenderFromTurnItem(item);
+        if (html === "pending") return;
+        if (html) {
+          events.onHtmlRender?.(item.id, {
+            title: html.title,
+            capture: (width) =>
+              captureHtmlRender(html.attachmentId, width, () => loadAttachmentText(html.attachmentId)),
+          });
           return;
         }
         const workLogLine = turnItemToWorkLogLine(item);
@@ -1050,6 +1070,12 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
         createProject: (input) => Effect.runPromise(client["projects.mutate"](input)),
         persistAttachments: (input) =>
           Effect.runPromise(client["assets.persistChatAttachments"](input)),
+        attachmentUrl: async (attachmentId) => {
+          const { relativeUrl } = await Effect.runPromise(
+            client["assets.createUrl"]({ resource: { _tag: "attachment", attachmentId } }),
+          );
+          return new URL(relativeUrl, opts.serverUrl).toString();
+        },
         answerSecret: (input) => Effect.runPromise(client["secrets.answerRequest"](input)),
         refreshProviders: (input) => Effect.runPromise(client["server.refreshProviders"](input)),
       };

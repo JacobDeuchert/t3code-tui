@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { OrchestrationV2TurnItem } from "../../vendor/t3code/contracts/index.js";
-import { sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
+import { htmlRenderFromTurnItem, sentMessageFromTurnItem, turnItemToWorkLogLine } from "./worklog.js";
 
 type ItemOf<T extends OrchestrationV2TurnItem["type"]> = Extract<OrchestrationV2TurnItem, { type: T }>;
 
@@ -248,4 +248,16 @@ test("failed send_to_user stays a tool line; other tools are untouched", () => {
   );
   assert.equal(sentMessageFromTurnItem(item("dynamic_tool", { toolName: "Grep", input: {} })), undefined);
   assert.equal(sentMessageFromTurnItem(item("command_execution", { input: "ls" })), undefined);
+});
+
+test("html_render exposes its published page once completed", () => {
+  const htmlRender = { attachmentId: "thread-1-html", title: "Sales", height: 300 };
+  const render = (fields: object) =>
+    htmlRenderFromTurnItem(item("dynamic_tool", { toolName: "mcp__t3-code__html_render", ...fields }));
+  const output = [{ type: "text", text: JSON.stringify({ htmlRender }) }];
+  assert.deepEqual(render({ output }), { attachmentId: "thread-1-html", title: "Sales" });
+  assert.equal(render({ output, status: "running" }), "pending");
+  assert.equal(render({ output, status: "failed" }), undefined);
+  assert.equal(render({ output: { isError: true, content: output } }), undefined);
+  assert.equal(render({ output, toolName: "mcp__t3-code__html_preview" }), undefined);
 });

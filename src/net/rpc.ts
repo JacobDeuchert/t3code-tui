@@ -208,6 +208,13 @@ export const TuiRpcGroup = RpcGroup.make(
     success: PersistChatAttachmentsResult,
     error: Schema.Union([PersistChatAttachmentsError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make("assets.createUrl", {
+    payload: Schema.Struct({
+      resource: Schema.TaggedStruct("attachment", { attachmentId: Schema.String }),
+    }),
+    success: Schema.Struct({ relativeUrl: Schema.String }),
+    error: Schema.Union([EnvironmentAuthorizationError, Schema.Struct({ _tag: Schema.String })]),
+  }),
   Rpc.make("secrets.answerRequest", {
     payload: SecretRequestAnswerInput,
     error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),

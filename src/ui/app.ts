@@ -18,11 +18,13 @@ import { Welcome, type WelcomeInfo } from "./welcome.js";
 import { ActivityGroupLine } from "./activityGroup.js";
 import { ThinkingLine } from "./thinking.js";
 import { formatGoalLine } from "./goal.js";
+import { HtmlRenderBlock } from "./htmlRender.js";
 import type {
   ActivityGroup,
   ApprovalDecision,
   EffortState,
   GoalInfo,
+  HtmlRender,
   ModelCandidate,
   PendingRequest,
   PermissionMode,
@@ -157,6 +159,8 @@ export class App {
   private lastCtrlC = 0;
   private assistant = new Map<string, { md: Markdown; text: string }>();
   private activities = new Map<string, Text>();
+  /** `html_render` calls already in the transcript. */
+  private htmlRenders = new Set<string>();
   /** Grouped activity key → its folded line. */
   private groups = new Map<string, { line: ActivityGroupLine; text: Text }>();
   /** The group a new same-label call may join; only while it's the newest block. */
@@ -574,6 +578,14 @@ export class App {
     this.addBlock(text);
   }
 
+  /** A page the agent showed, as a still image in the transcript. */
+  addHtmlRender(key: string, render: HtmlRender): void {
+    if (this.htmlRenders.has(key)) return;
+    this.htmlRenders.add(key);
+    const { columns, rows } = this.tui.terminal;
+    this.addBlock(new HtmlRenderBlock(render, columns, rows, () => this.tui.requestRender()));
+  }
+
   private upsertGroupedActivity(key: string, group: ActivityGroup): void {
     let entry = this.groups.get(key);
     let created = false;
@@ -782,6 +794,7 @@ export class App {
     this.tui.clear();
     this.assistant.clear();
     this.activities.clear();
+    this.htmlRenders.clear();
     this.groups.clear();
     this.openGroup = undefined;
     this.lastBlock = undefined;

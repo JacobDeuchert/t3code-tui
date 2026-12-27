@@ -326,6 +326,24 @@ export function sentMessageFromTurnItem(item: OrchestrationV2TurnItem): string |
 }
 
 /**
+ * The page an `html_render` call published; `"pending"` while it runs. Undefined
+ * for any other item and for a failed call, which stays a tool line.
+ */
+export function htmlRenderFromTurnItem(
+  item: OrchestrationV2TurnItem,
+): { attachmentId: string; title: string } | "pending" | undefined {
+  if (item.type !== "dynamic_tool" || resolveT3McpToolId(item.toolName) !== "html_render") return undefined;
+  if (RUNNING_STATUSES.has(item.status)) return "pending";
+  if (item.status !== "completed") return undefined;
+  const result = readToolResult(item.output);
+  if (result.failed) return undefined;
+  const reference = asRecord(result.data?.htmlRender);
+  const attachmentId = asString(reference?.attachmentId);
+  if (!attachmentId || attachmentId.length > 256) return undefined;
+  return { attachmentId, title: truncate(asString(reference?.title) ?? "HTML") };
+}
+
+/**
  * One compact transcript line per tool-like turn item, keyed by the item id
  * (stable across its updates). Messages, reasoning and server bookkeeping
  * return null — they are rendered elsewhere or not at all.
