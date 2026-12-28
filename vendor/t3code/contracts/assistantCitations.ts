@@ -1,4 +1,4 @@
-// Vendored from t3code fbcb3f2beb — packages/contracts/src/assistantCitations.ts
+// Vendored from t3code c3a330d834 — packages/contracts/src/assistantCitations.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 import * as Schema from "effect/Schema";

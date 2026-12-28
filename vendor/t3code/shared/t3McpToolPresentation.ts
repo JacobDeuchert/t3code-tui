@@ -1,4 +1,4 @@
-// Vendored from t3code fbcb3f2beb — packages/shared/src/t3McpToolPresentation.ts
+// Vendored from t3code c3a330d834 — packages/shared/src/t3McpToolPresentation.ts
 // (MIT) https://github.com/pingdotgg/t3code — do not edit; run vendor/t3code/sync.ts
 
 export type T3McpToolLogo = "t3-code";
