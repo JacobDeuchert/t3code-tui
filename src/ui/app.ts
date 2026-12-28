@@ -627,7 +627,9 @@ export class App {
     candidates: readonly ModelCandidate[],
     title = "Switch model",
   ): Promise<ModelCandidate | undefined> {
-    const index = await this.pick(title, modelItems(candidates));
+    const items = modelItems(candidates);
+    const current = candidates.findIndex((candidate) => candidate.current);
+    const index = await this.pick(title, items, items[current]?.value);
     return index === undefined ? undefined : candidates[Number(index)];
   }
 
@@ -733,11 +735,12 @@ export class App {
         label: (option.mode === current ? "● " : "  ") + option.label,
         description: option.description,
       })),
+      current,
     );
     return PERMISSION_OPTIONS.find((option) => option.mode === value)?.mode;
   }
 
-  /** `/effort` picker over the model's choices, the current one marked; resolves undefined on cancel. */
+  /** `/effort` picker over the model's choices, the current one preselected; resolves undefined on cancel. */
   pickEffort(effort: EffortState): Promise<string | undefined> {
     return this.pick(
       "Reasoning effort",
@@ -745,6 +748,7 @@ export class App {
         value: id,
         label: (id === effort.value ? "● " : "  ") + (effort.choiceLabels[i] ?? id),
       })),
+      effort.value,
     );
   }
 
@@ -769,7 +773,7 @@ export class App {
   }
 
   /** Show a picker in place of the prompt; the prompt comes back either way. */
-  private pick(header: string, items: readonly SelectItem[]): Promise<string | undefined> {
+  private pick(header: string, items: readonly SelectItem[], initialValue?: string): Promise<string | undefined> {
     return new Promise((resolve) => {
       const done = (value: string | undefined) => {
         this.swapInput(this.editor);
@@ -777,7 +781,7 @@ export class App {
         // A request that arrived while the picker was open takes over now.
         this.showRequest();
       };
-      this.swapInput(new Picker(header, items, done, () => done(undefined)));
+      this.swapInput(new Picker(header, items, done, () => done(undefined), initialValue));
     });
   }
 

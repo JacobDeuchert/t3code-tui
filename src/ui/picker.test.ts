@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ThreadCandidate } from "../net/types.js";
-import { threadItems } from "./picker.js";
+import { Picker, threadItems } from "./picker.js";
+
+test("Enter confirms the preselected effort without moving the cursor", () => {
+  const items = ["low", "medium", "high"].map((value) => ({ value, label: value }));
+  let picked: string | undefined;
+  const picker = new Picker("Effort", items, (value) => { picked = value; }, assert.fail, "high");
+  picker.handleInput("\r");
+  assert.equal(picked, "high");
+});
 
 const thread = (id: string, settled: boolean): ThreadCandidate => ({
   id,

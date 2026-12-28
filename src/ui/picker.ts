@@ -82,8 +82,11 @@ export class Picker implements Component, Focusable {
     private readonly items: readonly SelectItem[],
     private readonly onPick: (value: string) => void,
     private readonly onCancel: () => void,
+    initialValue?: string,
   ) {
     this.list = this.buildList(items);
+    const index = items.findIndex((item) => item.value === initialValue);
+    if (index >= 0) this.list.setSelectedIndex(index);
   }
 
   get focused(): boolean {
