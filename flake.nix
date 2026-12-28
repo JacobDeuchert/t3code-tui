@@ -102,6 +102,7 @@
 
           meta = {
             description = "Terminal client for the t3code agent orchestration server";
+            license = lib.licenses.mit;
             mainProgram = "t3t";
             platforms = lib.platforms.linux;
           };

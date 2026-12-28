@@ -1,42 +1,73 @@
 # t3code-tui
 
-A terminal client for a [t3code](https://github.com/pingdotgg/t3code) server. One process = one
-thread; session/pane management belongs to [herdr](https://herdr.dev). See `PLAN.md` for the
-full design.
+A terminal client for a [T3 Code](https://github.com/pingdotgg/t3code) server. One `t3t` process
+shows one thread; panes and sessions are left to [herdr](https://herdr.dev) or your terminal
+multiplexer. Quitting only detaches: the agent keeps running on the server.
 
-**Status: prototype.** Single-thread viewer + prompt against a local `t3 serve`.
+This is an unofficial personal project and still a prototype. It follows T3 Code's API, so a
+server update can break it.
 
-## Setup
+## Requirements
+
+- A running T3 Code server that speaks orchestration protocol 2. `t3t` never starts one itself.
+- Node.js 22 or newer and pnpm, or Nix on Linux
+- Optional: herdr for forking into panes, agent status, floating panels and browser tabs
+
+## Install
+
+With Nix:
+
+```sh
+nix run github:JacobDeuchert/t3code-tui -- --demo       # try the UI, no server needed
+nix profile install github:JacobDeuchert/t3code-tui     # installs `t3t`
+```
+
+From a checkout:
 
 ```sh
 pnpm install
-mkdir -p ~/.config/t3code-tui
-t3 auth session issue --label t3code-tui --token-only > ~/.config/t3code-tui/token
-chmod 600 ~/.config/t3code-tui/token
+pnpm dev -- --demo
 ```
 
-Token gotcha: sessions are signed with a per-data-dir key. If your server runs with
-`--base-dir` (e.g. a Home Manager service), pass the **same** `--base-dir` to
-`t3 auth session issue` — the CLI defaults to `~/.t3`, and a token minted there is
-`invalid_credential` to a server using another data dir.
+`scripts/t3t-dev` runs the checkout from any directory without a build. Symlink it onto your
+`PATH` as `t3t` to use the commands below.
+
+## Connect to a server
+
+Create a token on the machine running the server:
+
+```sh
+mkdir -p ~/.config/t3code-tui
+(umask 077; t3 auth session issue --label t3code-tui --token-only > ~/.config/t3code-tui/token)
+```
+
+> [!WARNING]
+> Anyone with this token can use your T3 Code server as you, including running agents on that
+> machine. Keep the file private. Tokens expire after 30 days by default; create a new one the
+> same way.
+
+If your server runs with `--base-dir`, pass the **same** `--base-dir` to `t3 auth session issue`.
+Tokens are signed per data directory, so the server otherwise rejects them with
+`invalid_credential`.
+
+`t3t` connects to `http://localhost:3773`. Use `--server <url>` or `T3T_SERVER` for another one.
 
 ## Usage
 
 ```sh
-pnpm dev                  # t3t — draft a new thread in this directory's project
-pnpm dev -- -c            # t3t --continue — resume the latest thread for this directory (or start one)
-pnpm dev -- --instance claude-code --model claude-opus-5   # explicit harness+model
-pnpm dev -- --server http://localhost:3773                 # server override (env: T3T_SERVER)
-pnpm dev -- --demo        # UI playground, no server needed
+t3t                  # draft a new thread in this directory's project
+t3t -c               # continue the latest thread for this directory (or start one)
+t3t -r               # pick one of this directory's threads
+t3t -r <thread-id>   # attach to a thread by id or unique prefix
+t3t --instance claudeAgent --model claude-opus-5   # choose provider instance and model
 ```
 
-Keys: `Enter` send · `Esc` interrupt turn · `Ctrl+C` clear prompt · `Ctrl+C Ctrl+C` quit
-(pure detach — the agent keeps running server-side; `t3t -c` to reattach).
+`Enter` sends, `Esc` interrupts the turn, `Ctrl+C` clears the prompt and `Ctrl+C Ctrl+C` quits.
+`/help` lists all keys and commands, `t3t --help` all flags.
 
-`/usage` shows the connected server's provider limits and reset times, plus
-tokens, sessions and estimated cost across projects for the last 30 local
-calendar days. Use `/usage 1d` for today, or choose `7d`, `30d` or `90d`.
-Grant provider usage access in T3 Code's Usage tab if prompted.
+`/usage` shows the server's provider limits and reset times, plus tokens, sessions and estimated
+cost across projects for the last 30 local calendar days. Use `/usage 1d` for today, or choose
+`7d`, `30d` or `90d`. Grant provider usage access in T3 Code's Usage tab if prompted.
 
 ## Skills
 
@@ -111,70 +142,6 @@ uses the one T3 Code downloads. `T3T_CHROME` names a different one. Pages get no
 access except scripts and fonts from a few public CDNs. Images are cached in
 `~/.cache/t3t/html-render`.
 
-## Agent status (herdr)
-
-Inside herdr (`HERDR_SOCKET_PATH` + `HERDR_PANE_ID` set) the TUI reports its pane as agent
-`t3code` via `pane.report_agent`: `working` while a turn runs, `blocked` on a pending approval,
-`idle` otherwise (herdr derives `done` itself). Once a thread exists the report carries
-`t3t -r <thread-id>` as resume command, so herdr can reopen the thread after a restart. On quit
-the pane is released back to herdr's own detection.
-
-## Browser tabs
-
-T3 runs browser tabs in the background. The status line shows `/browser N`
-for the current thread (or the subagent you are viewing). Press **Alt+P** or
-run `/browser` to watch a tab in a split to the right. With several tabs, pick one by title or URL.
-With a compatible herdr link router, Ctrl-clicking a routed web link attaches
-to the exact URL or the only tab on that origin in this pane's thread. It
-never navigates the tab. Unmatched or ambiguous links open as usual.
-**Take control** forwards mouse and keyboard input to that same tab;
-**Release control** hands it back. Close the split to detach without closing
-the tab. An agent can still close its own tabs.
-
-Requires a T3 server with agent browser access and working headless Chrome,
-plus herdr's `local.link-router` web pane running `terminal-browser` on the
-same machine as t3t. Only attaching starts a viewer. A temporary loopback
-page exchanges a single-use link for a short-lived T3 media ticket; the T3
-bearer token stays in t3t. Reopen `/browser` if the connection expires.
-
-## Floating panels (herdr)
-
-Keys in the TUI can open a herdr **plugin pane**. The example plugin uses
-`placement = "overlay"`: a real pane zoomed over the thread that leaves the tiled layout
-alone, closes when its command exits and gives focus back. Ideal for lazygit or an editor
-over the running thread; the agent keeps streaming underneath. `popup` (a session-modal
-float) also works, but it takes every key, herdr's prefix included, so herdr keys cannot
-close or leave it.
-
-Link the example plugin (or copy it and edit the commands):
-
-```sh
-herdr plugin link "$PWD/examples/herdr-plugin"
-herdr plugin list
-```
-
-Then bind keys in `~/.config/t3code-tui/config.toml`:
-
-```toml
-[[panels]]
-key = "ctrl+g"              # modifier chord — plain keys belong to the prompt
-plugin = "local.t3t-panels"
-entrypoint = "lazygit"
-placement = "overlay"       # optional; the manifest's placement otherwise
-# width = "90%"             # popup only; cells (number) or percentage (string)
-# height = "90%"
-label = "lazygit"           # optional; shown in the startup hint
-
-[[panels]]
-key = "ctrl+e"
-plugin = "local.t3t-panels"
-entrypoint = "editor"
-```
-
-The TUI passes its own cwd on every open, so panels start where the thread works. Outside
-herdr the keys are not bound and a note says so. Pick chords herdr itself does not intercept —
-it sees keys before the pane does.
-
 ## Switching models
 
 `/model` picks from your favorites in `config.toml`, each a provider instance + model + optional
@@ -233,17 +200,90 @@ codex = 300         # driver kind; plain numbers are seconds
 The most specific key wins: model, then instance, then driver. Configured or inferred values
 show as `cache ~4:12` because they are estimates.
 
+## Agent status (herdr)
+
+Inside herdr (`HERDR_SOCKET_PATH` + `HERDR_PANE_ID` set) the TUI reports its pane as agent
+`t3code` via `pane.report_agent`: `working` while a turn runs, `blocked` on a pending approval,
+`idle` otherwise (herdr derives `done` itself). Once a thread exists the report carries
+`t3t -r <thread-id>` as resume command, so herdr can reopen the thread after a restart. On quit
+the pane is released back to herdr's own detection.
+
+## Browser tabs
+
+T3 runs browser tabs in the background. The status line shows `/browser N`
+for the current thread (or the subagent you are viewing). Press **Alt+P** or
+run `/browser` to watch a tab in a split to the right. With several tabs, pick one by title or URL.
+With a compatible herdr link router, Ctrl-clicking a routed web link attaches
+to the exact URL or the only tab on that origin in this pane's thread. It
+never navigates the tab. Unmatched or ambiguous links open as usual.
+**Take control** forwards mouse and keyboard input to that same tab;
+**Release control** hands it back. Close the split to detach without closing
+the tab. An agent can still close its own tabs.
+
+Requires a T3 server with agent browser access and working headless Chrome,
+plus a herdr plugin with the id `local.link-router` on the same machine as t3t.
+That plugin is **not included here**: its `web` pane has to open the URL in
+`LINK_URL` in a terminal browser that runs JavaScript.
+
+Only attaching starts a viewer. A temporary loopback page exchanges a
+single-use link for a short-lived T3 media ticket; the T3 bearer token stays
+in t3t. Reopen `/browser` if the connection expires.
+
+## Floating panels (herdr)
+
+Keys in the TUI can open a herdr **plugin pane**. The example plugin uses
+`placement = "overlay"`: a real pane zoomed over the thread that leaves the tiled layout
+alone, closes when its command exits and gives focus back. Ideal for lazygit or an editor
+over the running thread; the agent keeps streaming underneath. `popup` (a session-modal
+float) also works, but it takes every key, herdr's prefix included, so herdr keys cannot
+close or leave it.
+
+Link the example plugin (or copy it and edit the commands):
+
+```sh
+herdr plugin link "$PWD/examples/herdr-plugin"
+herdr plugin list
+```
+
+Then bind keys in `~/.config/t3code-tui/config.toml`:
+
+```toml
+[[panels]]
+key = "ctrl+g"              # modifier chord — plain keys belong to the prompt
+plugin = "local.t3t-panels"
+entrypoint = "lazygit"
+placement = "overlay"       # optional; the manifest's placement otherwise
+# width = "90%"             # popup only; cells (number) or percentage (string)
+# height = "90%"
+label = "lazygit"           # optional; shown in the startup hint
+
+[[panels]]
+key = "ctrl+e"
+plugin = "local.t3t-panels"
+entrypoint = "editor"
+```
+
+The TUI passes its own cwd on every open, so panels start where the thread works. Outside
+herdr the keys are not bound and a note says so. Pick chords herdr itself does not intercept —
+it sees keys before the pane does.
+
 ## Development
 
 ```sh
 pnpm typecheck
 pnpm test
-pnpm tsx vendor/t3code/sync.ts   # re-vendor from the pinned t3code commit
 ```
 
-`scripts/t3t-dev` runs t3t from this checkout's sources (via tsx, no build) in any directory,
-so changes are live on the next start without rebuilding the nix package. Symlink it onto your
-`PATH` or alias it, e.g. `alias t3d=~/src/github/t3code-tui/scripts/t3t-dev`.
+- `src/cli/`: arguments and config
+- `src/net/`: server connection, the only place that uses Effect
+- `src/ui/`: [pi-tui](https://github.com/earendil-works/pi) components
+- `vendor/t3code/`: the parts of T3 Code's API and client code that `t3t` uses
 
-Layout: `src/cli/` args+config · `src/net/` Effect-quarantined server connection ·
-`src/ui/` pi-tui components (no Effect) · `vendor/t3code/` synced upstream slice.
+To update the vendored code, put an upstream commit in `vendor/t3code/PINNED_COMMIT`, run
+`pnpm tsx vendor/t3code/sync.ts` and fix any type errors. The script reads a local T3 Code
+checkout at `../t3code`, or wherever `T3CODE_REPO` points.
+
+## License
+
+[MIT](LICENSE). The code in `vendor/t3code/` comes from T3 Code, also under the
+[MIT license](vendor/t3code/LICENSE).
