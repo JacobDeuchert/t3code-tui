@@ -8,6 +8,7 @@ import {
   type OverlayHandle,
   ProcessTerminal,
   type SelectItem,
+  type Terminal,
   Text,
   TuiMainScreen,
   truncateToWidth,
@@ -206,10 +207,10 @@ export class App {
   /** The side chat window floating over the bottom of the screen, while open. */
   private side: { panel: SideChatPanel; overlay: OverlayHandle } | undefined;
 
-  constructor(handlers: AppHandlers) {
+  constructor(handlers: AppHandlers, terminal: Terminal = new ProcessTerminal()) {
     this.handlers = handlers;
     applyTerminalCapabilities();
-    this.tui = new TuiMainScreen(new ProcessTerminal());
+    this.tui = new TuiMainScreen(terminal);
     this.editor = new SkillEditor(this.tui, editorTheme);
     this.editor.onSubmit = (text) => {
       const trimmed = text.trim();
@@ -331,6 +332,8 @@ export class App {
     if (!matchesKey(data, "tab") && !matchesKey(data, "right")) return undefined;
     if (!this.editor.canShowGhostText()) return undefined;
     this.editor.setText(text);
+    // Consumed input doesn't trigger a render; without this the text stays dimmed.
+    this.tui.requestRender();
     return { consume: true };
   }
 
