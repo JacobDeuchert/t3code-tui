@@ -60,3 +60,51 @@ for (const [name, key] of [["Tab", "\t"], ["→", "\x1b[C"]] as const) {
     }
   });
 }
+
+/** An app whose prompts land in `sent`, as [handler, text]. */
+function submitApp(withNext: boolean) {
+  const sent: string[][] = [];
+  const fake = fakeTerminal();
+  const app = new App(
+    {
+      onSubmit: (text: string) => sent.push(["send", text]),
+      onCommand: ({ name }: { name: string }) => sent.push(["command", name]),
+      ...(withNext ? { onSubmitAndNext: (text: string) => sent.push(["next", text]) } : {}),
+    } as unknown as AppHandlers,
+    fake.terminal,
+  );
+  app.start();
+  const type = (text: string) => { for (const char of text) fake.press(char); };
+  return { app, sent, type, press: fake.press };
+}
+
+const SHIFT_ENTER = "\x1b[13;2u";
+
+test("Shift+Enter sends to the next-thread handler, Enter to the plain one", () => {
+  const { app, sent, type, press } = submitApp(true);
+  try {
+    press(SHIFT_ENTER); // Nothing to send: nothing happens.
+    type("one");
+    press(SHIFT_ENTER);
+    type("two");
+    press("\r");
+    type("/status");
+    press(SHIFT_ENTER);
+    assert.deepEqual(sent, [["next", "one"], ["send", "two"], ["command", "status"]]);
+  } finally {
+    app.stop();
+  }
+});
+
+test("Shift+Enter adds a line when there is no next-thread handler", () => {
+  const { app, sent, type, press } = submitApp(false);
+  try {
+    type("one");
+    press(SHIFT_ENTER);
+    type("two");
+    press("\r");
+    assert.deepEqual(sent, [["send", "one\ntwo"]]);
+  } finally {
+    app.stop();
+  }
+});

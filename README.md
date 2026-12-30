@@ -65,6 +65,11 @@ t3t --instance claudeAgent --model claude-opus-5   # choose provider instance an
 `Enter` sends, `Esc` interrupts the turn, `Ctrl+C` clears the prompt and `Ctrl+C Ctrl+C` quits.
 `/help` lists all keys and commands, `t3t --help` all flags.
 
+Inside herdr, `Shift+Enter` sends and then focuses the topmost inbox thread with an open pane,
+skipping working, snoozed and settled ones; without one, or if sending fails, the focus stays.
+This needs the herdr fork's thread list (`focus_next` pane token). Elsewhere `Shift+Enter` adds
+a line; `Ctrl+J` does everywhere.
+
 `/usage` shows the server's provider limits and reset times, plus tokens, sessions and estimated
 cost across projects for the last 30 local calendar days. Use `/usage 1d` for today, or choose
 `7d`, `30d` or `90d`. Grant provider usage access in T3 Code's Usage tab if prompted.

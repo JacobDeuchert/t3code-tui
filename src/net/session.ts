@@ -1330,8 +1330,17 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
   await ready;
 
   const reportDispatchError = (error: unknown) => events.onError(errorMessage(error));
-  const enqueue = (work: () => Promise<void>) => {
-    commandTail = commandTail.then(work, work).catch(reportDispatchError);
+  /** Resolves to whether `work` succeeded; a failure is reported here. */
+  const enqueue = (work: () => Promise<void>): Promise<boolean> => {
+    const done = commandTail.then(work, work).then(
+      () => true,
+      (error: unknown) => {
+        reportDispatchError(error);
+        return false;
+      },
+    );
+    commandTail = done.then(() => undefined);
+    return done;
   };
 
   /** Side chat failures belong in its window, not the main thread's state. */
@@ -1396,7 +1405,7 @@ export async function connect(opts: ConnectOptions, events: NetEvents): Promise<
       const viewTarget = viewId;
       const viewThread = viewProjection?.thread;
       const viewRuns = viewProjection?.runs;
-      enqueue(async () => {
+      return enqueue(async () => {
         if (opts.readOnly) throw new Error("read-only session cannot send prompts");
         const commands = activeCommands;
         if (!commands) throw new Error("not connected — prompt was not sent");

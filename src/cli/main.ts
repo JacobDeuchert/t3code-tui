@@ -20,6 +20,7 @@ import type {
   Favorite,
   ModelChoice,
   PromptCacheTtlLookup,
+  PromptImage,
   Session,
   SubagentInfo,
   ThreadState,
@@ -261,6 +262,15 @@ export async function main(): Promise<void> {
     session.viewSubagent(subagent?.threadId);
   };
 
+  /** Resolves to whether the server took the prompt. */
+  const submit = async (text: string, images: PromptImage[]): Promise<boolean> => {
+    app.addUserMessage(text);
+    // Keeps the draft while its first prompt creates the thread.
+    promptSent = true;
+    reportDraftPrompt();
+    return (await session?.sendPrompt(text, images)) ?? false;
+  };
+
   const app = new App({
     sideChat: {
       onSubmit: (text) => session?.sendSidePrompt(text),
@@ -270,13 +280,14 @@ export async function main(): Promise<void> {
       onQuestionAnswer: (requestId, answers) => session?.answerQuestion(requestId, answers, true),
       onQuestionDismiss: (requestId) => session?.dismissQuestion(requestId, true),
     },
-    onSubmit: (text, images) => {
-      app.addUserMessage(text);
-      // Keeps the draft while its first prompt creates the thread.
-      promptSent = true;
-      reportDraftPrompt();
-      session?.sendPrompt(text, images);
-    },
+    onSubmit: (text, images) => void submit(text, images),
+    ...(herdr.canFocusNextThread
+      ? {
+          // A prompt that failed to send keeps the user here, with the error.
+          onSubmitAndNext: (text: string, images: PromptImage[]) =>
+            void submit(text, images).then((sent) => (sent ? herdr.focusNextThread() : undefined)),
+        }
+      : {}),
     onInterrupt: () => session?.interrupt(),
     onCommand: ({ name, arg }) => {
       if (name === "status") {

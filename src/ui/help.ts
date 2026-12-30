@@ -3,6 +3,8 @@ import type { WelcomeInfo } from "./welcome.js";
 
 const KEYS: ReadonlyArray<readonly [string, string]> = [
   ["Enter", "send"],
+  ["Shift+Enter", "send, then go to the top inbox thread (in herdr; else new line)"],
+  ["Ctrl+J", "new line"],
   ["Esc", "interrupt"],
   ["Tab / →", "take the suggested next prompt"],
   ["Alt+P", "attach to a browser tab"],

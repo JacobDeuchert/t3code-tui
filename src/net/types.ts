@@ -361,8 +361,9 @@ export interface UsageSnapshot {
 
 export interface Session {
   getUsage: (days: number) => Promise<UsageSnapshot>;
-  /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread). */
-  sendPrompt: (text: string, images?: readonly PromptImage[]) => void;
+  /** Send a prompt. On a draft session this creates the thread (orchestration.launchThread).
+   * Resolves to whether the server took it; failures are reported as events. */
+  sendPrompt: (text: string, images?: readonly PromptImage[]) => Promise<boolean>;
   /** Other live threads of this session's project, most recent first. */
   listThreads: () => ThreadCandidate[];
   /** Detach from the current thread (it keeps running) and attach to another. */

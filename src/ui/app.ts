@@ -69,6 +69,8 @@ export type SessionState =
 export interface AppHandlers {
   /** `images` are those whose `[Image #n]` marker is still in the text, in order. */
   onSubmit: (text: string, images: PromptImage[]) => void;
+  /** Shift+Enter: send, then go to the next thread. Without it the key adds a line. */
+  onSubmitAndNext?: (text: string, images: PromptImage[]) => void;
   onInterrupt: () => void;
   /** A submitted prompt that was exactly a known slash command. */
   onCommand: (command: SlashCommandInvocation) => void;
@@ -158,6 +160,8 @@ export class App {
   private effort: string | null | undefined;
   private state: SessionState = "connecting";
   private lastCtrlC = 0;
+  /** The key being handled is Shift+Enter: what it submits goes to `onSubmitAndNext`. */
+  private submitThenNext = false;
   private assistant = new Map<string, { md: Markdown; text: string }>();
   private activities = new Map<string, Text>();
   /** `html_render` calls already in the transcript. */
@@ -235,6 +239,7 @@ export class App {
       const images = this.takeImages(trimmed);
       this.popStash();
       if (command) handlers.onCommand(command);
+      else if (this.submitThenNext && handlers.onSubmitAndNext) handlers.onSubmitAndNext(trimmed, images);
       else handlers.onSubmit(trimmed, images);
     };
     let promptHasText = false;
@@ -1156,14 +1161,21 @@ export class App {
     return undefined;
   }
 
-  private onGlobalInput(data: string): { consume?: boolean } | undefined {
+  private onGlobalInput(data: string): { consume?: boolean; data?: string } | undefined {
     if (data === FOCUS_IN || data === FOCUS_OUT) {
       this.handlers.onFocus?.(data === FOCUS_IN);
       return { consume: true };
     }
     // Kitty protocol delivers release/repeat events too; only act on presses.
     if (isKeyRelease(data)) return undefined;
+    this.submitThenNext = false;
     if (this.side) return this.sideChatInput(this.side.panel, data);
+    if (this.handlers.onSubmitAndNext && this.input === this.editor && matchesKey(data, "shift+enter")) {
+      // The editor handles it as Enter, open completions included.
+      this.submitThenNext = true;
+      data = "\r";
+      return this.subagentInput(data) ?? { data };
+    }
     // Pasted image paths (herdr --remote's clipboard bridge, file drops) become attachments.
     if (this.input === this.editor && data.startsWith(PASTE_START) && data.endsWith(PASTE_END)) {
       const text = data.slice(PASTE_START.length, -PASTE_END.length);

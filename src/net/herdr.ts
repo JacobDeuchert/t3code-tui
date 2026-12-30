@@ -40,6 +40,13 @@ const REPORT_SOURCE = "t3code-tui";
  * closed when the next thread is opened (workflow-hub D41 amd 2026-11-27).
  */
 const DRAFT_PROMPT_TOKEN = "draft_prompt";
+/**
+ * Pane token asking the herdr fork's client to focus the topmost inbox thread.
+ * Each new value is one request; it expires so a client attaching later
+ * doesn't act on an old one.
+ */
+const FOCUS_NEXT_TOKEN = "focus_next";
+const FOCUS_NEXT_TTL_MS = 3000;
 
 export class HerdrClient {
   private socketPath: string | undefined;
@@ -132,6 +139,27 @@ export class HerdrClient {
       source: REPORT_SOURCE,
       tokens: { [DRAFT_PROMPT_TOKEN]: typed ? "1" : null },
       seq: this.nextSeq(),
+    });
+  }
+
+  /** False when not running in a herdr pane: there is no other thread to go to. */
+  get canFocusNextThread(): boolean {
+    return this.socketPath !== undefined && this.paneId !== undefined;
+  }
+
+  /**
+   * Ask herdr to focus the topmost inbox thread other than this pane's. Herdr
+   * owns the inbox order, so it picks; without a candidate nothing moves.
+   */
+  focusNextThread(): Promise<void> {
+    if (!this.canFocusNextThread) return Promise.resolve();
+    const seq = this.nextSeq();
+    return this.enqueue("pane.report_metadata", {
+      pane_id: this.paneId,
+      source: REPORT_SOURCE,
+      tokens: { [FOCUS_NEXT_TOKEN]: String(seq) },
+      ttl_ms: FOCUS_NEXT_TTL_MS,
+      seq,
     });
   }
 
